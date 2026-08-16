@@ -303,7 +303,7 @@ class IntegrationMixin:
             )
 
 
-    def test_two_phase_scheduler_blocks_l2_integration_when_evidence_is_incomplete(self):
+    def test_two_phase_scheduler_integrates_l2_patch_with_visible_evidence_review(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             repo = tmp_path / "repo"
@@ -325,6 +325,8 @@ class IntegrationMixin:
                 clock=FixedClock(),
                 project_root=repo,
                 integrate_accepted_patch=True,
+                integration_verification_command=[sys.executable, "-c", "pass"],
+                commit_verified_integration=True,
             )
 
             scheduler.dispatch_ready()
@@ -365,14 +367,34 @@ class IntegrationMixin:
             self.assertTrue(Path(result["patch_path"]).exists())
             self.assertEqual(result["evidence_status"], "incomplete")
             self.assertEqual(result["missing_evidence"], ["review_result"])
-            self.assertEqual(result["integration_status"], "blocked")
-            self.assertEqual(result["integration_block_reason"], "evidence_incomplete")
-            self.assertEqual(result["integration_queue_status"], "not_queued")
-            self.assertEqual(result["integration_verification_status"], "not_requested")
-            self.assertIn("evidence_incomplete", event_types)
-            self.assertIn("integration_blocked_by_evidence", event_types)
-            self.assertNotIn("integration_queued", event_types)
-            self.assertNotIn("patch_integrated", event_types)
+            self.assertTrue(result["evidence_review_required"])
+            self.assertFalse(result["integration_requires_complete_evidence"])
+            self.assertEqual(result["integration_status"], "applied")
+            self.assertEqual(result["integration_verification_status"], "passed")
+            self.assertEqual(result["integration_commit_status"], "committed")
+            self.assertEqual(result["task_status"], "done")
+            self.assertIn("evidence_review_required", event_types)
+            self.assertIn("integration_queued", event_types)
+            self.assertIn("patch_integrated", event_types)
+            self.assertNotIn("integration_blocked_by_evidence", event_types)
+
+
+    def test_l3_incomplete_evidence_remains_an_integration_hard_gate(self):
+        result = _runtime_evidence_summary(
+            {"risk_target": "L3"},
+            {
+                "output": {
+                    "evidence_summary": {
+                        "evidence_level": "L3",
+                        "missing_evidence": ["architecture_review"],
+                    }
+                }
+            },
+        )
+
+        self.assertTrue(result["integration_requires_complete_evidence"])
+        self.assertFalse(result["evidence_review_required"])
+        self.assertTrue(_integration_blocked_by_evidence(result, "patch.diff"))
 
 
     def test_two_phase_worker_attempts_start_from_updated_integration_baseline(self):

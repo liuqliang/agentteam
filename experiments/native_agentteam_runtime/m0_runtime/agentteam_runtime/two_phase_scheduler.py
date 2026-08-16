@@ -2391,6 +2391,26 @@ class TwoPhaseFileScheduler:
                     },
                 ),
             ]
+        events = []
+        if result.get("evidence_review_required"):
+            events.append(
+                self._event(
+                    "evidence_review_required",
+                    "agent-scheduler",
+                    inflight["agent_id"],
+                    f"evidence-review:{inflight['attempt_id']}",
+                    inflight["correlation_id"],
+                    {
+                        "task_id": inflight["task_id"],
+                        "attempt_id": inflight["attempt_id"],
+                        "lease_id": inflight["lease_id"],
+                        "evidence_level": result.get("evidence_level"),
+                        "evidence_status": result.get("evidence_status"),
+                        "missing_evidence": result.get("missing_evidence", []),
+                        "review_reason": "l2_evidence_incomplete",
+                    },
+                )
+            )
         acceptance = record_integration_acceptance(
             self.decision_binding,
             run_id=self.output_dir.name,
@@ -2399,7 +2419,6 @@ class TwoPhaseFileScheduler:
             created_at=self.clock.now(),
             evidence_refs=_acceptance_evidence_refs(result),
         )
-        events = []
         if acceptance is not None:
             acceptance_id = acceptance["decision_id"]
             result["acceptance_decision_id"] = acceptance_id
@@ -4457,12 +4476,27 @@ def _runtime_evidence_summary(task, runtime_result):
             "trace_carrier": [],
             "missing_evidence": [f"invalid_evidence_summary: {exc}"],
         }
+    integration_requires_complete_evidence = risk_target == "L3"
+    evidence_review_required = (
+        risk_target == "L2"
+        and (
+            summary["evidence_status"] != "complete"
+            or bool(summary["missing_evidence"])
+        )
+    )
     return {
         "evidence_summary": summary,
         "evidence_level": summary["evidence_level"],
         "evidence_status": summary["evidence_status"],
         "trace_carrier": summary["trace_carrier"],
         "missing_evidence": summary["missing_evidence"],
+        "integration_requires_complete_evidence": (
+            integration_requires_complete_evidence
+        ),
+        "evidence_review_required": evidence_review_required,
+        "evidence_review_reasons": (
+            ["l2_evidence_incomplete"] if evidence_review_required else []
+        ),
     }
 
 
@@ -4528,7 +4562,7 @@ def _controller_verification_recovery(
 def _integration_blocked_by_evidence(result, patch_path):
     if not patch_path:
         return False
-    if result.get("evidence_level") not in {"L2", "L3"}:
+    if not result.get("integration_requires_complete_evidence"):
         return False
     if result.get("evidence_status") != "complete":
         return True
@@ -4672,6 +4706,13 @@ def _operator_task_report(step, result):
         "evidence_status": result.get("evidence_status"),
         "trace_carrier": result.get("trace_carrier", []),
         "missing_evidence": result.get("missing_evidence", []),
+        "evidence_review_required": bool(
+            result.get("evidence_review_required")
+        ),
+        "evidence_review_reasons": result.get(
+            "evidence_review_reasons",
+            [],
+        ),
         "semantic_review_required": bool(
             result.get("semantic_review_required")
         ),
@@ -4974,7 +5015,7 @@ def _evidence_policy_fields(task):
                 "trace_carrier",
                 "missing_evidence",
             ],
-            "integration_requires_complete_evidence": evidence_level in {"L2", "L3"},
+            "integration_requires_complete_evidence": evidence_level == "L3",
         }
     }
 

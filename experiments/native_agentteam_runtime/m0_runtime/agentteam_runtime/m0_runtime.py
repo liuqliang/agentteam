@@ -892,13 +892,18 @@ class CodexRuntimeAdapter:
         policy = message["payload"].get("evidence_policy")
         if not isinstance(policy, dict):
             return []
+        integration_guidance = (
+            "Incomplete evidence blocks patch integration for this task; list missing_evidence instead of omitting uncertain proof."
+            if policy.get("integration_requires_complete_evidence")
+            else "List missing_evidence so review can assess it; incomplete evidence does not by itself block isolated integration verification for this task."
+        )
         return [
             "Evidence policy:",
             json.dumps(policy, sort_keys=True),
             "Final JSON output must include output.evidence_summary with evidence_level, evidence_status, trace_carrier, and missing_evidence.",
             "trace_carrier must be a list of objects, for example [{'type':'command','command':'...','result':'...'}].",
             "Use evidence_status complete only when trace_carrier records concrete evidence for this task.",
-            "For L2 or L3 evidence, incomplete evidence blocks patch integration; list missing_evidence instead of omitting uncertain proof.",
+            integration_guidance,
         ]
 
 

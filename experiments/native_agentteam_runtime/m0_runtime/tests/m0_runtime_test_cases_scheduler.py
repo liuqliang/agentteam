@@ -1232,7 +1232,7 @@ class SchedulerMixin:
             policy = message["payload"]["evidence_policy"]
 
             self.assertEqual(policy["evidence_level"], "L2")
-            self.assertTrue(policy["integration_requires_complete_evidence"])
+            self.assertFalse(policy["integration_requires_complete_evidence"])
             self.assertEqual(policy["required_result_key"], "evidence_summary")
             self.assertIn("trace_carrier", policy["required_fields"])
             self.assertIn("missing_evidence", policy["required_fields"])

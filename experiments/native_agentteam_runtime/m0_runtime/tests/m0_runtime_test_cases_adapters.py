@@ -950,7 +950,7 @@ class AdaptersMixin:
                 "write_scope": ["generated/"],
                 "evidence_policy": {
                     "evidence_level": "L2",
-                    "integration_requires_complete_evidence": True,
+                    "integration_requires_complete_evidence": False,
                     "required_result_key": "evidence_summary",
                     "required_fields": [
                         "evidence_level",
@@ -970,6 +970,10 @@ class AdaptersMixin:
         self.assertIn("trace_carrier must be a list of objects", prompt)
         self.assertIn("missing_evidence", prompt)
         self.assertIn("L2", prompt)
+        self.assertIn(
+            "does not by itself block isolated integration verification",
+            prompt,
+        )
 
 
     def test_codex_runtime_adapter_missing_last_message_is_rejected(self):
