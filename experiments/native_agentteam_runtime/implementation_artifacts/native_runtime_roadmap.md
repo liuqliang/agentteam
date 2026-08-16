@@ -1781,6 +1781,15 @@ It targets AgentTeam itself, allows at most three isolated taskpack rounds, and
 includes one controlled stop/resume injection without granting source merge,
 push, or release authority to the running agents.
 
+That first exercise stopped after a verified repository-map artifact was
+rejected solely because its final summary did not repeat eleven semantic
+labels. The result and repaired boundary are recorded in
+[`2026-08-17-long-cycle-dogfood-v1-result.md`](reports/2026-08-17-long-cycle-dogfood-v1-result.md).
+Recovery contract
+[`2026-08-17-long-cycle-dogfood-v2-recovery.md`](plans/2026-08-17-long-cycle-dogfood-v2-recovery.md)
+reuses the reviewed handoff, launches only the dependent implementation task,
+and keeps the full multi-round claim open.
+
 1. give the framework one broad goal and let a planning role create the roadmap
    and current milestone;
 2. run multiple implementation and review rounds with autonomous replanning;

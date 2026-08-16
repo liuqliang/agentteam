@@ -1,6 +1,9 @@
 # Long-Cycle Dogfood V1
 
-Status: frozen execution contract pending live run.
+Status: executed; stopped after the first task exposed a runtime validation defect.
+
+Execution evidence and disposition are recorded in
+[`2026-08-17-long-cycle-dogfood-v1-result.md`](../reports/2026-08-17-long-cycle-dogfood-v1-result.md).
 
 ## Authority
 
