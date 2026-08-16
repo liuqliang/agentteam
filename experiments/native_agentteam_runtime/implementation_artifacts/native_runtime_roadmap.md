@@ -1790,6 +1790,17 @@ Recovery contract
 reuses the reviewed handoff, launches only the dependent implementation task,
 and keeps the full multi-round claim open.
 
+The recovery result is recorded in
+[`2026-08-17-long-cycle-dogfood-v2-recovery-result.md`](reports/2026-08-17-long-cycle-dogfood-v2-recovery-result.md).
+It recovered and verified an opt-in parent `pursue --resume` implementation and
+confirmed that reviewed handoff reuse avoids a second repo-map provider call.
+It also exposed two failed acceptance conditions: the old default L2 evidence
+policy blocked isolated integration before deterministic verification, and the
+single implementation invocation settled `6,353,058` tokens against a
+`1,500,000` ceiling. Commits `95550c8` and `9e44e14` contain the operator-reviewed
+feature and evidence-boundary correction. Full multi-round and live recovery
+claims remain open; no further provider execution is authorized by this result.
+
 1. give the framework one broad goal and let a planning role create the roadmap
    and current milestone;
 2. run multiple implementation and review rounds with autonomous replanning;

@@ -1,6 +1,10 @@
 # Long-Cycle Dogfood V2 Recovery
 
-Status: frozen recovery execution contract pending live run.
+Status: executed; useful implementation recovered, but the complete recovery
+acceptance contract did not pass.
+
+Execution evidence and operator disposition are recorded in
+[`2026-08-17-long-cycle-dogfood-v2-recovery-result.md`](../reports/2026-08-17-long-cycle-dogfood-v2-recovery-result.md).
 
 ## Authority
 
