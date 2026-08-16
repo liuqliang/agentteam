@@ -223,6 +223,54 @@ class ReportsMixin:
         self.assertEqual(report["task_reports"][0]["status"], "implementation rejected")
 
 
+    def test_operator_report_surfaces_deferred_semantic_review_without_blocking_task(self):
+        from agentteam_runtime.two_phase_scheduler import _operator_report_from_state
+
+        report = _operator_report_from_state(
+            {
+                "backlog": {
+                    "items": [
+                        {
+                            "task_id": "TASK-REPO-MAP",
+                            "backlog_status": "done",
+                        }
+                    ]
+                },
+                "steps": [
+                    {
+                        "task_id": "TASK-REPO-MAP",
+                        "result": {
+                            "task_id": "TASK-REPO-MAP",
+                            "validation_status": "accepted",
+                            "runtime_output": {
+                                "operator_summary": {
+                                    "what_changed": "已生成 repository map handoff。"
+                                }
+                            },
+                            "semantic_review_required": True,
+                            "semantic_review_reasons": [
+                                "missing_required_deliverable_manifest_entries"
+                            ],
+                            "semantic_validation": {
+                                "missing_required_deliverables": ["evidence_paths"]
+                            },
+                            "changed_files": [
+                                ".agentteam/generated/repo_map_handoff.json"
+                            ],
+                            "integration_verification_status": "not_requested",
+                        },
+                    }
+                ],
+            }
+        )
+
+        task_report = report["task_reports"][0]
+        self.assertEqual(report["blocked_count"], 0)
+        self.assertTrue(task_report["semantic_review_required"])
+        self.assertIn("最终合并前仍需审阅产物内容", task_report["risks"][0])
+        self.assertIn("evidence_paths", task_report["risks"][0])
+
+
     def test_operator_report_counts_backlog_integration_block_as_blocked(self):
         from agentteam_runtime.two_phase_scheduler import _operator_report_from_state
 

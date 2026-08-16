@@ -930,6 +930,10 @@ class GroundingMixin:
                 write_scope=[".agentteam/generated/"],
             )
             producer["expected_output_artifacts"] = [artifact_path]
+            producer["required_deliverables"] = [
+                "repository_understanding_summary",
+                "evidence_paths",
+            ]
             consumer = _backlog_task(
                 "TASK-IMPLEMENT",
                 write_scope=["generated/"],
@@ -991,6 +995,13 @@ class GroundingMixin:
             )
 
             self.assertEqual(producer_result["validation_status"], "accepted")
+            self.assertTrue(producer_result["semantic_review_required"])
+            self.assertEqual(
+                producer_result["semantic_validation"][
+                    "missing_required_deliverables"
+                ],
+                ["repository_understanding_summary", "evidence_paths"],
+            )
             self.assertEqual(producer_result["task_status"], "done")
             self.assertEqual(producer_result["patch_path"], None)
             self.assertEqual(dispatch["dispatched_task_ids"], ["TASK-IMPLEMENT"])

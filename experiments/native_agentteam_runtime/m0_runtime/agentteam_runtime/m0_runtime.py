@@ -1305,6 +1305,14 @@ def run_simulation(
                 "patch_path": str(patch_path) if patch_path else None,
                 "runtime_artifacts": runtime_artifacts,
                 "semantic_validation": outcome.get("semantic_validation"),
+                "semantic_review_required": outcome.get(
+                    "semantic_review_required",
+                    False,
+                ),
+                "semantic_review_reasons": outcome.get(
+                    "semantic_review_reasons",
+                    [],
+                ),
             },
         )
 
@@ -1323,6 +1331,14 @@ def run_simulation(
             "retryable": outcome["retryable"],
             "retry_decision": None,
             "semantic_validation": outcome.get("semantic_validation"),
+            "semantic_review_required": outcome.get(
+                "semantic_review_required",
+                False,
+            ),
+            "semantic_review_reasons": outcome.get(
+                "semantic_review_reasons",
+                [],
+            ),
             "diff_audit": diff_audit,
             "patch_path": str(patch_path) if patch_path else None,
             "runtime_artifacts": runtime_artifacts,
@@ -3402,6 +3418,17 @@ def classify_attempt_outcome(runtime_result, task, diff_audit=None):
     if validation_status == "accepted":
         semantic_validation = _semantic_deliverable_validation(runtime_result, task)
         if semantic_validation["missing_required_deliverables"]:
+            if _all_expected_runtime_artifacts_verified(task, diff_audit):
+                return {
+                    "validation_status": "accepted",
+                    "failure_category": None,
+                    "retryable": False,
+                    "semantic_validation": semantic_validation,
+                    "semantic_review_required": True,
+                    "semantic_review_reasons": [
+                        "missing_required_deliverable_manifest_entries"
+                    ],
+                }
             return {
                 "validation_status": "rejected",
                 "failure_category": "missing_required_deliverables",
@@ -3420,6 +3447,8 @@ def classify_attempt_outcome(runtime_result, task, diff_audit=None):
             "failure_category": None,
             "retryable": False,
             "semantic_validation": semantic_validation,
+            "semantic_review_required": False,
+            "semantic_review_reasons": [],
         }
     if runtime_result["result_status"] == "timed_out":
         return {
@@ -3444,6 +3473,16 @@ def classify_attempt_outcome(runtime_result, task, diff_audit=None):
         "failure_category": "runtime_error",
         "retryable": True,
     }
+
+
+def _all_expected_runtime_artifacts_verified(task, diff_audit):
+    expected = set(_coerce_text_list(task.get("expected_output_artifacts")))
+    if not expected or not isinstance(diff_audit, dict):
+        return False
+    verified = set(
+        _coerce_text_list(diff_audit.get("verified_runtime_artifacts"))
+    )
+    return expected.issubset(verified)
 
 
 def _semantic_deliverable_validation(runtime_result, task):

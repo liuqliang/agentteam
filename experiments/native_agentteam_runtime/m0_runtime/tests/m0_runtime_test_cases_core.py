@@ -635,6 +635,56 @@ class CoreMixin:
         self.assertIsNone(outcome["failure_category"])
 
 
+    def test_attempt_outcome_defers_missing_deliverable_manifest_to_review_when_artifact_verified(self):
+        artifact_path = ".agentteam/generated/repo_map_handoff.json"
+        task = {
+            "task_id": "TASK-001",
+            "write_scope": [".agentteam/generated/"],
+            "expected_output_artifacts": [artifact_path],
+            "required_deliverables": [
+                "repository_understanding_summary",
+                "evidence_paths",
+            ],
+        }
+        result = {
+            "result_status": "completed",
+            "changed_files": [artifact_path],
+            "output": {
+                "operator_summary": {
+                    "what_changed": ["已生成 repository map handoff。"],
+                    "deliverables": [
+                        {
+                            "deliverable": artifact_path,
+                            "summary": "已生成并验证 handoff 文件。",
+                            "evidence": [artifact_path],
+                        }
+                    ],
+                }
+            },
+        }
+
+        outcome = classify_attempt_outcome(
+            result,
+            task,
+            diff_audit={
+                "diff_status": "matched",
+                "verified_runtime_artifacts": [artifact_path],
+            },
+        )
+
+        self.assertEqual(outcome["validation_status"], "accepted")
+        self.assertIsNone(outcome["failure_category"])
+        self.assertTrue(outcome["semantic_review_required"])
+        self.assertEqual(
+            outcome["semantic_review_reasons"],
+            ["missing_required_deliverable_manifest_entries"],
+        )
+        self.assertEqual(
+            outcome["semantic_validation"]["missing_required_deliverables"],
+            ["repository_understanding_summary", "evidence_paths"],
+        )
+
+
     def test_attempt_outcome_rejects_completed_result_with_english_operator_summary(self):
         task = {
             "task_id": "TASK-001",

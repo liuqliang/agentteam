@@ -1348,6 +1348,14 @@ class TwoPhaseFileScheduler:
             "failure_category": outcome["failure_category"],
             "retryable": outcome["retryable"],
             "semantic_validation": outcome.get("semantic_validation"),
+            "semantic_review_required": outcome.get(
+                "semantic_review_required",
+                False,
+            ),
+            "semantic_review_reasons": outcome.get(
+                "semantic_review_reasons",
+                [],
+            ),
             "diff_audit": diff_audit,
             "patch_path": str(patch_path) if patch_path else None,
             "runtime_artifacts": runtime_artifacts,
@@ -1586,6 +1594,14 @@ class TwoPhaseFileScheduler:
                         "patch_path": str(patch_path) if patch_path else None,
                         "runtime_artifacts": runtime_artifacts,
                         "semantic_validation": outcome.get("semantic_validation"),
+                        "semantic_review_required": outcome.get(
+                            "semantic_review_required",
+                            False,
+                        ),
+                        "semantic_review_reasons": outcome.get(
+                            "semantic_review_reasons",
+                            [],
+                        ),
                         **_decomposition_validation_payload(result),
                     },
                 ),
@@ -4656,11 +4672,34 @@ def _operator_task_report(step, result):
         "evidence_status": result.get("evidence_status"),
         "trace_carrier": result.get("trace_carrier", []),
         "missing_evidence": result.get("missing_evidence", []),
+        "semantic_review_required": bool(
+            result.get("semantic_review_required")
+        ),
+        "semantic_review_reasons": result.get(
+            "semantic_review_reasons",
+            [],
+        ),
+        "risks": _operator_semantic_review_risks(result),
         "merge_recommendation": _operator_merge_recommendation(result, operator_summary),
         "next_steps": _operator_next_steps(result, operator_summary),
         "token_usage": token_usage_from_result(result),
         "agentteam_target_review_required": _agentteam_target_review_required(output, operator_summary),
     }
+
+
+def _operator_semantic_review_risks(result):
+    if not result.get("semantic_review_required"):
+        return []
+    validation = result.get("semantic_validation")
+    validation = validation if isinstance(validation, dict) else {}
+    missing = _coerce_text_list(
+        validation.get("missing_required_deliverables")
+    )
+    suffix = f" 缺少标签：{', '.join(missing)}。" if missing else ""
+    return [
+        "Worker 未在结果摘要中完整列出语义交付项，但预期产物已通过控制器的文件变更校验；最终合并前仍需审阅产物内容。"
+        + suffix
+    ]
 
 
 def _operator_task_status(result):
