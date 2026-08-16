@@ -1775,6 +1775,12 @@ decision, milestone, code-state, subsystem, or recovery boundaries.
 The next ordered work is one decision-bound long-cycle system exercise, not an
 extension of the checkpoint classifier:
 
+The frozen first exercise is
+[`2026-08-17-long-cycle-dogfood-v1.md`](plans/2026-08-17-long-cycle-dogfood-v1.md).
+It targets AgentTeam itself, allows at most three isolated taskpack rounds, and
+includes one controlled stop/resume injection without granting source merge,
+push, or release authority to the running agents.
+
 1. give the framework one broad goal and let a planning role create the roadmap
    and current milestone;
 2. run multiple implementation and review rounds with autonomous replanning;
