@@ -1,6 +1,7 @@
 # Phase 3 Adaptive Checkpoint And Controller Verification
 
-Status: live mechanism check completed; retained for follow-up, not defaulted
+Status: live mechanism check completed; retained as optional experimental
+evidence, not a core or default development route
 
 ## Decision
 
@@ -28,6 +29,21 @@ This decision does not claim that model localization is unnecessary. The
 implementation worker may inspect and localize code as part of implementation.
 It removes only the mandatory fresh model invocation whose sole role is to
 produce a locate handoff that the next worker is likely to re-check.
+
+## Architecture Disposition
+
+The later operator-approved responsibility boundary in
+[`2026-08-16-long-cycle-semantic-authority-boundary.md`](../designs/2026-08-16-long-cycle-semantic-authority-boundary.md)
+limits this plan to an execution experiment. AgentTeam's primary objective is
+long-cycle execution of broad goals. The runtime preserves process continuity,
+while agents retain semantic responsibility for planning, implementation,
+verification selection, diagnosis, and review.
+
+Controller execution of agent-proposed commands remains useful infrastructure.
+This result does not authorize a universal verification-plan compiler, a broad
+failure classifier, or additional mandatory checkpoint boundaries. No follow-up
+instance is scheduled until a long-cycle experiment demonstrates that one of
+those mechanisms is a material bottleneck.
 
 ## Motivation
 

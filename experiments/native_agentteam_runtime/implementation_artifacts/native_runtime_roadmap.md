@@ -1730,26 +1730,57 @@ bind the accepted runtime, protocol, direct taskpack, controller handoff, and
 candidate policy. Independent replay validated 15 artifacts, the Codex config
 probe passed, and no live authorization or provider evidence was published.
 
-Phase 3 expansion remains unauthorized. The next ordered work is a separate
-execution decision selecting a new SWE-EVO instance, expected information
-gain, paid token ceiling, and abort conditions. A bounded Requests repetition
-remains an alternative, but its marginal information value is lower. Do not
-infer cost or quality improvement from provider-free tests. Refreeze evidence
-is in [`2026-08-16-phase3-provider-free-refreeze.md`](reports/2026-08-16-phase3-provider-free-refreeze.md).
+Phase 3 expansion remains unauthorized. Within the benchmark-research track, a
+later scored run would require a separate execution decision selecting a new
+SWE-EVO instance, expected information gain, paid token ceiling, and abort
+conditions. A bounded Requests repetition remains an alternative, but its
+marginal information value is lower. Do not infer cost or quality improvement
+from provider-free tests. Refreeze evidence is in
+[`2026-08-16-phase3-provider-free-refreeze.md`](reports/2026-08-16-phase3-provider-free-refreeze.md).
 
 The fixed DVC `locate -> implement -> verify` worker-turn experiment is also
 complete and rejected as a default: aggregate live usage was `820040` tokens,
 uncached input increased by `61.08%`, and the implementation turn reread 15 of
 17 locate-stage source paths before the budget gate prevented model verify.
-The follow-up adaptive mechanism test is complete and retained for another
-instance, but is not yet the default. On the same DVC instance it used one model
-invocation, matched the fixed-turn official score, reduced total tokens by
+The follow-up adaptive mechanism test is complete and retained as optional
+experimental evidence, but is not the default. On the same DVC instance it used
+one model invocation, matched the fixed-turn official score, reduced total tokens by
 `15.754%`, reduced uncached input by `24.023%`, and launched no repair worker.
 It is not merge-ready because two candidate-authored function tests failed, and
-one instance does not establish general benchmark improvement. The plan and
-result are in
-[`2026-08-16-phase3-adaptive-checkpoint-controller-verification.md`](plans/2026-08-16-phase3-adaptive-checkpoint-controller-verification.md): use a task-bound
-deterministic handoff, one implementation worker, controller-owned verification,
-and a repair worker only for actionable semantic failures. Related-work support
-and the remaining novelty gap are recorded in
+one instance does not establish general benchmark improvement. The experimental
+plan and result are in
+[`2026-08-16-phase3-adaptive-checkpoint-controller-verification.md`](plans/2026-08-16-phase3-adaptive-checkpoint-controller-verification.md).
+It evaluated a task-bound deterministic handoff, one implementation worker,
+controller-owned verification, and a repair worker only for actionable semantic
+failures. Related-work support and the remaining novelty gap are recorded in
 [`adaptive_checkpoint_controller_validation_related_work.md`](../../../research/adaptive_checkpoint_controller_validation_related_work.md).
+
+### Long-Cycle Semantic Authority Correction
+
+The operator-approved architecture boundary is now
+[`2026-08-16-long-cycle-semantic-authority-boundary.md`](designs/2026-08-16-long-cycle-semantic-authority-boundary.md).
+AgentTeam's core objective is to carry a broad, ambiguous goal through a long
+sequence of planning, implementation, review, recovery, and replanning. The
+runtime owns durable decisions, scheduling, resource control, Git state,
+command execution, and authority gates. Agents retain semantic responsibility
+for decomposition, implementation, verification selection, diagnosis, review,
+and replanning.
+
+This corrects the preceding route without changing its experimental facts.
+Controller-owned command execution remains an optional cost-saving primitive;
+it does not require the core runtime to infer a complete verification plan or
+classify every repository failure. Checkpoints exist only at meaningful
+decision, milestone, code-state, subsystem, or recovery boundaries.
+
+The next ordered work is one decision-bound long-cycle system exercise, not an
+extension of the checkpoint classifier:
+
+1. give the framework one broad goal and let a planning role create the roadmap
+   and current milestone;
+2. run multiple implementation and review rounds with autonomous replanning;
+3. resume from compact decision handoffs and retained Git state;
+4. stop only at completion, a frozen budget boundary, or an unresolved L3
+   decision;
+5. measure accepted milestones, operator interventions, recovery success,
+   repeated repository reads, total tokens, and wall time;
+6. turn only observed material gaps into subsequent runtime tasks.
