@@ -904,6 +904,7 @@ Examples:
 agentteam pursue --goal "持续优化这个比赛仓库的准确率和延迟" --max-rounds 3
 agentteam pursue --goal "持续优化这个比赛仓库的准确率和延迟" --max-rounds 3 --json
 agentteam pursue --goal "continue optimization" --max-rounds 2 --allow-review-gate-follow-up
+agentteam pursue --resume --taskpack-id <pursue-id>
 ```
 
 Notes:
@@ -921,6 +922,14 @@ Notes:
   When the loop stops because the budget is reached, the next action points to
   `agentteam queue next --taskpack <latest>` so you can inspect the next
   bounded continuation before launching more work.
+- A graceful `agentteam stop` ends the current frozen run and lets the parent
+  `pursue` process write a durable recap. Resume in two steps: run the printed
+  `agentteam continue --run-dir <latest-run>` command to settle that run, then
+  run the printed `agentteam pursue --resume --taskpack-id <pursue-id>` command.
+  The second command validates the recap, goal memory, completed round cursor,
+  and run paths, then starts only the next round. It does not repeat completed
+  rounds. `--max-rounds` remains the original total-round budget; an explicit
+  mismatched value is rejected instead of silently changing the frozen limit.
 
 #### Review Gate Sequence
 
