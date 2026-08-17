@@ -1,6 +1,7 @@
 # Long-Cycle Token Reduction V1 Treatment
 
-Status: approved for one provider-backed invocation on 2026-08-17.
+Status: completed with one provider-backed invocation on 2026-08-17; the
+treatment passed its technical and practical outcome rules.
 
 ## Decision
 
@@ -80,3 +81,18 @@ provider-reported total input than the historical baseline. A reduction below
 20% is reported as directional evidence, not a strong practical improvement.
 All cached, uncached, output, tool-round, and wall-time changes remain visible
 even when the treatment fails the practical threshold.
+
+## Recorded Outcome
+
+- Treatment invocation: `INV-be0a1da44cff43a2882d3c00236a8c1f`
+- Provider-backed invocation count: `1`
+- Total tokens: `1,637,955`, down `74.22%`
+- Input tokens: `1,616,357`, down `74.41%`
+- Uncached input tokens: `88,037`, down `43.74%`
+- Wall time: `462` seconds, down `58.04%`
+- Controller verification: `1,261` tests passed, `7` skipped
+- Source merge, push, and release activation: not performed
+
+The complete comparison, quality review, limitations, and retained evidence are
+recorded in
+[`2026-08-17-long-cycle-token-reduction-v1-treatment.md`](../reports/2026-08-17-long-cycle-token-reduction-v1-treatment.md).
