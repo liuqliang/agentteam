@@ -439,6 +439,8 @@ class AuthoringMixin:
             self.assertIn(json.dumps(command), prompt)
             self.assertIn("verification profile is authoritative", prompt)
             self.assertIn("Do not search for, infer, substitute, broaden, or execute alternative", prompt)
+            self.assertIn("verification.command is controller-owned", prompt)
+            self.assertIn("focused implementation checks", prompt)
 
 
     def test_codex_taskpack_author_prompt_hardens_decomposition_quality(self):

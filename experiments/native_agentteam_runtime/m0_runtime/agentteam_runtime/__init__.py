@@ -41,6 +41,10 @@ _EXPORTS = {
         "build_deterministic_repo_map_handoff",
     ),
     "build_repo_context": (".repo_map", "build_repo_context"),
+    "build_worker_repo_context_view": (
+        ".repo_map",
+        "build_worker_repo_context_view",
+    ),
     "build_repository_map": (".repo_map", "build_repository_map"),
     "build_runtime_observability": (".observability", "build_runtime_observability"),
     "build_project_stats": (".projection_db", "build_project_stats"),

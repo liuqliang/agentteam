@@ -12,10 +12,17 @@ from pathlib import Path
 REPO_MAP_SCHEMA_VERSION = "repo_map.v1"
 REPO_INVENTORY_SCHEMA_VERSION = "repo_inventory.v1"
 REPO_CONTEXT_SCHEMA_VERSION = "repo_context.v1"
+REPO_CONTEXT_WORKER_VIEW_SCHEMA_VERSION = "repo_context_worker_view.v1"
 REPO_STRUCTURE_SCHEMA_VERSION = "repo_structure.v1"
 REPO_SYMBOLS_SCHEMA_VERSION = "repo_symbols.v1"
 REPO_MAP_HANDOFF_SCHEMA_VERSION = "repo_map_handoff.v1"
 SYMBOL_EXTRACTION_VERSION = "python_ast_js_ts_regex.v1"
+WORKER_CONTEXT_CANDIDATE_TEST_LIMIT = 12
+WORKER_CONTEXT_SYMBOL_LIMITS = {
+    "imports": 16,
+    "functions": 24,
+    "classes": 16,
+}
 CATEGORY_SORT_ORDER = {
     "source": 0,
     "test": 1,
@@ -234,6 +241,110 @@ def build_repo_context(
     }
     _write_json(context_path, context)
     return context
+
+
+def build_worker_repo_context_view(
+    context,
+    *,
+    candidate_test_limit=WORKER_CONTEXT_CANDIDATE_TEST_LIMIT,
+):
+    """Write the bounded worker-facing projection of a full repo context."""
+
+    if not isinstance(context, dict):
+        raise ValueError("repo context must be an object")
+    full_context_path = Path(context.get("repo_context_path") or "")
+    if not full_context_path.is_file() or full_context_path.is_symlink():
+        raise ValueError("full repo context path must be a regular file")
+    if (
+        not isinstance(candidate_test_limit, int)
+        or isinstance(candidate_test_limit, bool)
+        or candidate_test_limit < 1
+    ):
+        raise ValueError("candidate test limit must be a positive integer")
+
+    candidate_tests = list(context.get("candidate_tests") or [])
+    warnings = list(context.get("warnings") or [])
+    structure = context.get("repository_structure") or {}
+    view_path = full_context_path.with_name(
+        f"{full_context_path.stem}-worker-view.json"
+    )
+    view = {
+        "repo_context_schema_version": REPO_CONTEXT_WORKER_VIEW_SCHEMA_VERSION,
+        "repo_context_path": str(view_path),
+        "full_repo_context_path": str(full_context_path),
+        "task_id": context.get("task_id"),
+        "agent_role": context.get("agent_role"),
+        "repo_map_manifest_path": context.get("repo_map_manifest_path"),
+        "selected_files": [
+            _compact_worker_context_file(entry)
+            for entry in (context.get("selected_files") or [])
+        ],
+        "candidate_tests": deepcopy(candidate_tests[:candidate_test_limit]),
+        "candidate_test_count": len(candidate_tests),
+        "omitted_candidate_test_count": max(
+            0,
+            len(candidate_tests) - candidate_test_limit,
+        ),
+        "repository_structure": {
+            field: deepcopy(structure[field])
+            for field in (
+                "structure_schema_version",
+                "tracked_file_count",
+                "category_counts",
+                "language_counts",
+                "task_scope_summaries",
+            )
+            if field in structure
+        },
+        "warning_summary": {
+            "warning_count": len(warnings),
+            "warning_kinds": sorted(
+                {
+                    warning.get("warning")
+                    for warning in warnings
+                    if (
+                        isinstance(warning, dict)
+                        and isinstance(warning.get("warning"), str)
+                        and warning.get("warning")
+                    )
+                }
+            ),
+        },
+    }
+    view_path.write_text(
+        json.dumps(view, separators=(",", ":"), sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return view
+
+
+def _compact_worker_context_file(entry):
+    compact = {
+        field: deepcopy(entry[field])
+        for field in (
+            "path",
+            "language",
+            "category",
+            "size_bytes",
+            "selection_score",
+            "selection_reasons",
+            "sha256",
+        )
+        if field in entry
+    }
+    symbols = entry.get("symbols")
+    if not isinstance(symbols, dict):
+        return compact
+    compact_symbols = {}
+    omitted = {}
+    for field, limit in WORKER_CONTEXT_SYMBOL_LIMITS.items():
+        values = list(symbols.get(field) or [])
+        compact_symbols[field] = deepcopy(values[:limit])
+        omitted[field] = max(0, len(values) - limit)
+    compact["symbols"] = compact_symbols
+    if any(omitted.values()):
+        compact["omitted_symbol_counts"] = omitted
+    return compact
 
 
 def build_deterministic_repo_map_handoff(

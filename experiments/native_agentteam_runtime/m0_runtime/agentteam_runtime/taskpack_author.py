@@ -1732,6 +1732,15 @@ def _author_prompt(
         "- backlog item write_scope is a narrow repository-relative string array; never use repository root",
         "- verification.command is a non-empty string array using an allowed executable such as python3",
         "- if the project verification profile has correctness.command, use it as verification.command",
+        (
+            "- verification.command is controller-owned after isolated integration; "
+            "do not instruct implementation workers to duplicate the frozen full command"
+        ),
+        (
+            "- implementation tasks should request focused implementation checks and "
+            "new regression commands through verification_additions; the controller "
+            "replays those additions and the frozen taskpack verification"
+        ),
         "- copy any project performance command and metrics into verification.performance",
         "- README.md briefly summarizes the taskpack goal, scopes, and verification command",
         "",

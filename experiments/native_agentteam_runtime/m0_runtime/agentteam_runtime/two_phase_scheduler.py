@@ -977,6 +977,7 @@ class TwoPhaseFileScheduler:
             task,
             agent,
             attempt_id,
+            compact_worker_view=(self.experiment_runtime_context is None),
         )
         provider_io_fields = {}
         if self.experiment_runtime_context is not None:
@@ -1031,6 +1032,24 @@ class TwoPhaseFileScheduler:
                 "input_artifacts": task.get("input_artifacts", []),
                 "expected_output_artifacts": task.get("expected_output_artifacts", []),
                 "materialized_input_artifacts": materialized_input_artifacts,
+                **(
+                    {
+                        "verification_ownership": {
+                            "schema_version": "verification_ownership.v1",
+                            "worker_scope": "focused_implementation_checks",
+                            "controller_scope": (
+                                "frozen_taskpack_verification_after_integration"
+                            ),
+                            "controller_replays_verification_additions": True,
+                        }
+                    }
+                    if (
+                        self.experiment_runtime_context is None
+                        and self.integrate_accepted_patch
+                        and self.integration_verification_command
+                    )
+                    else {}
+                ),
                 **(
                     {"retry_handoff": retry_handoff}
                     if retry_handoff is not None

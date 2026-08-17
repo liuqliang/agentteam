@@ -173,9 +173,17 @@ def _read_repo_contexts(output_dir, attempts=None, replay_attempts=None):
     }
     replay_attempts = replay_attempts or {}
     contexts = []
-    for path in sorted(repo_context_dir.glob("*.json")):
+    context_paths = (
+        sorted(Path(path) for path in attempt_by_context_path)
+        if attempt_by_context_path
+        else sorted(repo_context_dir.glob("*.json"))
+    )
+    for path in context_paths:
         try:
             context = json.loads(path.read_text(encoding="utf-8"))
+        except OSError:
+            contexts.append({"path": str(path), "read_status": "unavailable"})
+            continue
         except json.JSONDecodeError:
             contexts.append({"path": str(path), "read_status": "invalid_json"})
             continue
@@ -207,7 +215,15 @@ def _read_repo_contexts(output_dir, attempts=None, replay_attempts=None):
                     }
                     for selected_file in selected_files
                 ],
-                "candidate_test_count": len(candidate_tests),
+                "candidate_test_count": context.get(
+                    "candidate_test_count",
+                    len(candidate_tests),
+                ),
+                "visible_candidate_test_count": len(candidate_tests),
+                "omitted_candidate_test_count": context.get(
+                    "omitted_candidate_test_count",
+                    0,
+                ),
                 "candidate_tests": [
                     {
                         "path": candidate_test.get("path"),
@@ -221,7 +237,12 @@ def _read_repo_contexts(output_dir, attempts=None, replay_attempts=None):
                 ],
                 "omitted_file_count": context.get("omitted_file_count", 0),
                 "repo_map_manifest_path": context.get("repo_map_manifest_path"),
-                "warning_count": len(context.get("warnings", [])),
+                "full_repo_context_path": context.get("full_repo_context_path"),
+                "warning_count": (
+                    (context.get("warning_summary") or {}).get("warning_count")
+                    if isinstance(context.get("warning_summary"), dict)
+                    else len(context.get("warnings", []))
+                ),
                 **hit_metrics,
             }
         )

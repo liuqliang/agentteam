@@ -966,6 +966,69 @@ class PlanningMixin:
             self.assertEqual(summary["next_decomposition"]["required_role"], "task_planner")
 
 
+    def test_two_phase_dispatch_uses_compact_context_and_controller_verification(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = tmp_path / "repo"
+            output_dir = tmp_path / "run"
+            agent_pool_path = tmp_path / "agent_pool.json"
+            _init_git_repo(repo)
+            task = _backlog_task(
+                "TASK-001",
+                write_scope=["generated/"],
+                required_role="implementation_worker",
+            )
+            backlog_path = _write_backlog(
+                tmp_path,
+                write_scope=["generated/"],
+                tasks=[task],
+            )
+            _write_agent_pool_with_agent_roles(
+                agent_pool_path,
+                [("agent-worker", "implementation_worker")],
+            )
+            scheduler = TwoPhaseFileScheduler(
+                agent_pool_path,
+                backlog_path,
+                output_dir,
+                clock=FixedClock(),
+                project_root=repo,
+                integrate_accepted_patch=True,
+                integration_verification_command=[
+                    "python3",
+                    "-m",
+                    "unittest",
+                    "discover",
+                ],
+            )
+
+            scheduler.dispatch_ready()
+            inflight = scheduler.state["inflight_attempts"][0]
+            message = _read_first_jsonl(
+                Path(inflight["outbox_path"]).with_name("inbox.jsonl")
+            )
+            payload = message["payload"]
+
+            self.assertEqual(
+                payload["repo_context_schema_version"],
+                "repo_context_worker_view.v1",
+            )
+            self.assertTrue(payload["repo_context_path"].endswith("-worker-view.json"))
+            self.assertTrue(Path(payload["repo_context_path"]).is_file())
+            self.assertTrue(Path(payload["full_repo_context_path"]).is_file())
+            self.assertEqual(
+                payload["verification_ownership"],
+                {
+                    "schema_version": "verification_ownership.v1",
+                    "worker_scope": "focused_implementation_checks",
+                    "controller_scope": (
+                        "frozen_taskpack_verification_after_integration"
+                    ),
+                    "controller_replays_verification_additions": True,
+                },
+            )
+
+
     def test_agentteam_resume_interactive_supports_context_commands_before_answer(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -1119,6 +1182,17 @@ class PlanningMixin:
                 "read_scope": ["."],
                 "write_scope": ["generated/"],
                 "repo_context_path": "/tmp/repo_contexts/ATTEMPT-001-repo_map_agent.json",
+                "full_repo_context_path": (
+                    "/tmp/repo_contexts/ATTEMPT-001-repo_map_agent-full.json"
+                ),
+                "verification_ownership": {
+                    "schema_version": "verification_ownership.v1",
+                    "worker_scope": "focused_implementation_checks",
+                    "controller_scope": (
+                        "frozen_taskpack_verification_after_integration"
+                    ),
+                    "controller_replays_verification_additions": True,
+                },
             },
         }
 
@@ -1127,3 +1201,8 @@ class PlanningMixin:
         self.assertIn("Repo context package:", prompt)
         self.assertIn("ATTEMPT-001-repo_map_agent.json", prompt)
         self.assertIn("Read repo_context_path before selecting implementation files.", prompt)
+        self.assertIn("bounded worker view", prompt)
+        self.assertIn("ATTEMPT-001-repo_map_agent-full.json", prompt)
+        self.assertIn("Verification ownership:", prompt)
+        self.assertIn("Run focused checks", prompt)
+        self.assertIn("controller will run the frozen taskpack verification", prompt)

@@ -24,8 +24,10 @@ from .planner_context import build_artifact_context
 from .repo_map import (
     build_deterministic_repo_map_handoff,
     build_repo_context,
+    build_worker_repo_context_view,
     build_repository_map,
     REPO_CONTEXT_SCHEMA_VERSION,
+    REPO_CONTEXT_WORKER_VIEW_SCHEMA_VERSION,
 )
 from .runtime_artifacts import (
     materialize_runtime_input_artifacts,
@@ -764,6 +766,7 @@ class CodexRuntimeAdapter:
                 *self._role_context_package_lines(message),
                 *self._repo_context_package_lines(message),
                 *self._task_artifact_contract_lines(message),
+                *self._verification_ownership_lines(message),
                 *self._evidence_policy_lines(message),
                 "Return exactly one JSON object as the final response.",
                 "The JSON object must have this shape:",
@@ -882,10 +885,41 @@ class CodexRuntimeAdapter:
         repo_context_path = message["payload"].get("repo_context_path")
         if not repo_context_path:
             return []
-        return [
+        lines = [
             "Repo context package:",
             str(repo_context_path),
             "Read repo_context_path before selecting implementation files.",
+        ]
+        full_context_path = message["payload"].get("full_repo_context_path")
+        if full_context_path:
+            lines.extend(
+                [
+                    "This is a bounded worker view of the full repository context.",
+                    f"Full repo context, optional: {full_context_path}",
+                    (
+                        "Open full_repo_context_path only when the bounded view "
+                        "does not contain enough evidence for the current task."
+                    ),
+                ]
+            )
+        return lines
+
+    def _verification_ownership_lines(self, message):
+        ownership = message["payload"].get("verification_ownership")
+        if not isinstance(ownership, dict):
+            return []
+        return [
+            "Verification ownership:",
+            json.dumps(ownership, sort_keys=True),
+            (
+                "Run focused checks needed to implement and debug the change. "
+                "Report new focused commands through output.verification_additions."
+            ),
+            (
+                "The controller will run the frozen taskpack verification after "
+                "isolated integration; do not run that broad frozen command merely "
+                "to duplicate controller verification."
+            ),
         ]
 
     def _evidence_policy_lines(self, message):
@@ -3108,6 +3142,8 @@ def _message_context_event_fields(payload):
     fields = {}
     if payload.get("repo_context_path"):
         fields["repo_context_path"] = payload["repo_context_path"]
+    if payload.get("full_repo_context_path"):
+        fields["full_repo_context_path"] = payload["full_repo_context_path"]
     if payload.get("repo_context_schema_version"):
         fields["repo_context_schema_version"] = payload[
             "repo_context_schema_version"
@@ -3115,7 +3151,15 @@ def _message_context_event_fields(payload):
     return fields
 
 
-def _repo_context_fields(project_root, output_dir, task, agent, attempt_id):
+def _repo_context_fields(
+    project_root,
+    output_dir,
+    task,
+    agent,
+    attempt_id,
+    *,
+    compact_worker_view=True,
+):
     if not project_root:
         return {}
     context = build_repo_context(
@@ -3125,6 +3169,27 @@ def _repo_context_fields(project_root, output_dir, task, agent, attempt_id):
         agent_role=agent.get("role"),
         context_id=attempt_id,
     )
+    if (
+        compact_worker_view
+        and agent.get("role")
+        in {
+            "code_reviewer",
+            "implementation_worker",
+            "repair_worker",
+            "review_or_repair",
+            "reviewer",
+            "worker",
+            "worker_agent",
+        }
+    ):
+        worker_view = build_worker_repo_context_view(context)
+        return {
+            "repo_context_path": worker_view["repo_context_path"],
+            "repo_context_schema_version": (
+                REPO_CONTEXT_WORKER_VIEW_SCHEMA_VERSION
+            ),
+            "full_repo_context_path": context["repo_context_path"],
+        }
     return {
         "repo_context_path": context["repo_context_path"],
         "repo_context_schema_version": REPO_CONTEXT_SCHEMA_VERSION,
