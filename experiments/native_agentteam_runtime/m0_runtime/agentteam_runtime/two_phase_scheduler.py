@@ -3639,7 +3639,7 @@ class TwoPhaseFileScheduler:
 
     def _apply_run_stop_request(self):
         request = read_run_stop_request(self.output_dir)
-        if not request:
+        if not request or request.get("request_status") == "consumed":
             return None
         stop_status = request.get("stop_status") or "stopped"
         previous_status = self.state.get("scheduler_status")

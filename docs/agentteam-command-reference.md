@@ -1019,6 +1019,12 @@ Notes:
 
 - `continue` does not create a new taskpack.
 - It uses the selected run directory and existing frozen taskpack state.
+- For a gracefully stopped run, wait until the occupied terminal reports the
+  stopped result, then run `continue`. The command consumes the active stop
+  request before starting replacement workers; it retains the original stop
+  record and adds the continue timestamp instead of deleting the evidence.
+- A stopped scheduler can continue both during an interrupted attempt and
+  between tasks when no inflight attempt exists.
 
 ### `agentteam stop`
 

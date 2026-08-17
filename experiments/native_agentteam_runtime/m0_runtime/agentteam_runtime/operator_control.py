@@ -748,11 +748,40 @@ def read_run_stop_request(run_dir):
     return request if isinstance(request, dict) else {}
 
 
+def consume_run_stop_request(run_dir, operator="operator"):
+    path = _run_stop_request_path(run_dir)
+    request = _read_json_if_exists(path)
+    if not isinstance(request, dict) or not request:
+        return {
+            "consume_status": "no_request",
+            "stop_request_path": str(path),
+        }
+    if request.get("request_status") == "consumed":
+        return {
+            "consume_status": "already_consumed",
+            "stop_request_path": str(path),
+            "consumed_at": request.get("consumed_at"),
+            "consumed_by": request.get("consumed_by"),
+        }
+    consumed_at = _utc_now()
+    request["request_status"] = "consumed"
+    request["consumed_at"] = consumed_at
+    request["consumed_by"] = operator
+    _write_json(path, request)
+    return {
+        "consume_status": "consumed",
+        "stop_request_path": str(path),
+        "consumed_at": consumed_at,
+        "consumed_by": operator,
+    }
+
+
 def write_run_stop_request(run_dir, stop_status, requested_at, operator, mode):
     path = _run_stop_request_path(run_dir)
     request = {
         "stop_request_path": str(path),
         "stop_status": stop_status,
+        "request_status": "active",
         "stop_requested_at": requested_at,
         "stop_operator": operator,
         "stop_mode": mode,

@@ -1801,6 +1801,20 @@ single implementation invocation settled `6,353,058` tokens against a
 feature and evidence-boundary correction. Full multi-round and live recovery
 claims remain open; no further provider execution is authorized by this result.
 
+The provider-free process replacement rehearsal is now complete and recorded
+in
+[`2026-08-17-process-level-pursue-recovery-rehearsal.md`](reports/2026-08-17-process-level-pursue-recovery-rehearsal.md).
+It ran the real CLI sequence across separate processes: active fake worker,
+external stop, stopped parent recap, frozen-run continue, and parent
+`pursue --resume`. The first replay found that continue did not consume the
+durable stop request, so the replacement scheduler immediately stopped again.
+The repaired runtime retains the stop decision as a consumed record, resumes
+stopped schedulers with or without inflight attempts, retries only interrupted
+work, and does not resubmit a completed pursue round. Full discovery passes
+with `1,264` tests run, `7` skips, and no failures. This closes the
+provider-free process-recovery gap only; the provider-backed long-cycle and
+token-ceiling claims remain open.
+
 1. give the framework one broad goal and let a planning role create the roadmap
    and current milestone;
 2. run multiple implementation and review rounds with autonomous replanning;

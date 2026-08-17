@@ -3,6 +3,8 @@ try:
 except ImportError:
     from taskpack_test_support import *
 
+import time
+
 
 class PursueMixin:
     def test_agentteam_cli_pursue_runs_one_fake_round_and_stops_on_review_gate(self):
@@ -590,6 +592,308 @@ class PursueMixin:
                 Path(result["pursue_recap_path"]).read_text(encoding="utf-8")
             )
             self.assertEqual(persisted["recovery"], result["recovery"])
+
+
+    def test_agentteam_cli_pursue_recovers_across_stop_continue_and_parent_resume_processes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = tmp_path / "repo"
+            work_root = tmp_path / "agentteam-work"
+            hook_root = tmp_path / "python-hooks"
+            delay_marker = tmp_path / "first-worker-invocation.started"
+            invocation_log = tmp_path / "fake-worker-invocations.jsonl"
+            hook_root.mkdir()
+            _init_repo(repo)
+
+            init_completed = subprocess.run(
+                [
+                    "python3",
+                    "-m",
+                    "agentteam_runtime.agentteam",
+                    "init",
+                    "--project-root",
+                    str(repo),
+                    "--project-key",
+                    "process-recovery-project",
+                    "--work-root",
+                    str(work_root),
+                    "--author-runtime",
+                    "fake",
+                    "--runtime",
+                    "fake",
+                    "--verification-command-json",
+                    json.dumps(["python3", "-c", "print('ok')"]),
+                ],
+                env=_test_env(),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(init_completed.returncode, 0, init_completed.stderr)
+
+            (hook_root / "sitecustomize.py").write_text(
+                "\n".join(
+                    [
+                        "import json",
+                        "import os",
+                        "import pathlib",
+                        "import time",
+                        "from agentteam_runtime.m0_runtime import FakeRuntimeAdapter",
+                        "_original_run = FakeRuntimeAdapter.run",
+                        "def _delayed_run(self, message, worktree_path=None):",
+                        "    marker = pathlib.Path(os.environ['AGENTTEAM_TEST_DELAY_MARKER'])",
+                        "    invocation_log = pathlib.Path(os.environ['AGENTTEAM_TEST_INVOCATION_LOG'])",
+                        "    payload = message.get('payload', {})",
+                        "    with invocation_log.open('a', encoding='utf-8') as stream:",
+                        "        stream.write(json.dumps({",
+                        "            'pid': os.getpid(),",
+                        "            'task_id': payload.get('task_id'),",
+                        "            'attempt_id': payload.get('attempt_id'),",
+                        "        }, sort_keys=True) + '\\n')",
+                        "    if not marker.exists():",
+                        "        marker.write_text(str(os.getpid()), encoding='utf-8')",
+                        "        time.sleep(30)",
+                        "    return _original_run(self, message, worktree_path=worktree_path)",
+                        "FakeRuntimeAdapter.run = _delayed_run",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            env = _test_env()
+            env["PYTHONPATH"] = f"{hook_root}:{env['PYTHONPATH']}"
+            env["AGENTTEAM_TEST_DELAY_MARKER"] = str(delay_marker)
+            env["AGENTTEAM_TEST_INVOCATION_LOG"] = str(invocation_log)
+            run_dir = work_root / "runs" / "process-recovery"
+
+            pursue_process = subprocess.Popen(
+                [
+                    "python3",
+                    "-m",
+                    "agentteam_runtime.agentteam",
+                    "pursue",
+                    "--project-root",
+                    str(repo),
+                    "--goal",
+                    "Exercise durable process recovery without a model provider.",
+                    "--taskpack-id",
+                    "process-recovery",
+                    "--max-rounds",
+                    "2",
+                    "--allow-review-gate-follow-up",
+                    "--json",
+                ],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                deadline = time.monotonic() + 10
+                registry_path = run_dir / "state" / "worker_process_registry.json"
+                while time.monotonic() < deadline:
+                    registry = (
+                        json.loads(registry_path.read_text(encoding="utf-8"))
+                        if registry_path.exists()
+                        else {}
+                    )
+                    workers = registry.get("workers") or []
+                    if delay_marker.exists() and any(
+                        worker.get("worker_status") == "running"
+                        for worker in workers
+                        if isinstance(worker, dict)
+                    ):
+                        break
+                    time.sleep(0.05)
+                else:
+                    self.fail("timed out waiting for the delayed fake worker")
+
+                stop_completed = subprocess.run(
+                    [
+                        "python3",
+                        "-m",
+                        "agentteam_runtime.agentteam",
+                        "stop",
+                        "--project-root",
+                        str(repo),
+                        "--run-dir",
+                        str(run_dir),
+                        "--grace-seconds",
+                        "1",
+                        "--force",
+                        "--json",
+                    ],
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    check=False,
+                    timeout=10,
+                )
+                self.assertEqual(stop_completed.returncode, 0, stop_completed.stderr)
+                self.assertEqual(json.loads(stop_completed.stdout)["stop_status"], "stopped")
+
+                pursue_stdout, pursue_stderr = pursue_process.communicate(timeout=15)
+                self.assertEqual(pursue_process.returncode, 0, pursue_stderr)
+                stopped_summary = json.loads(pursue_stdout)
+                self.assertEqual(stopped_summary["stop_reason"], "stopped")
+                self.assertEqual(stopped_summary["rounds_completed"], 1)
+                self.assertEqual(
+                    stopped_summary["recovery_commands"]["continue_latest_run"],
+                    f"agentteam continue --run-dir {run_dir.resolve()}",
+                )
+            finally:
+                if pursue_process.poll() is None:
+                    pursue_process.kill()
+                pursue_process.communicate()
+
+            continue_completed = subprocess.run(
+                [
+                    "python3",
+                    "-m",
+                    "agentteam_runtime.agentteam",
+                    "continue",
+                    "--project-root",
+                    str(repo),
+                    "--run-dir",
+                    str(run_dir),
+                    "--json",
+                ],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=False,
+                timeout=20,
+            )
+            self.assertEqual(continue_completed.returncode, 0, continue_completed.stderr)
+            continued_summary = json.loads(continue_completed.stdout)
+            self.assertEqual(continued_summary["status"], "completed")
+            self.assertEqual(continued_summary["run"]["scheduler_status"], "idle")
+            self.assertEqual(
+                continued_summary["stop_request_resume"]["consume_status"],
+                "consumed",
+            )
+            consumed_stop_request = json.loads(
+                (run_dir / "state" / "run_stop_request.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(consumed_stop_request["request_status"], "consumed")
+            self.assertTrue(consumed_stop_request["stop_requested_at"])
+            self.assertTrue(consumed_stop_request["consumed_at"])
+            invocations_after_continue = [
+                json.loads(line)
+                for line in invocation_log.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            self.assertGreaterEqual(len(invocations_after_continue), 2)
+            self.assertEqual(
+                invocations_after_continue[0]["task_id"],
+                invocations_after_continue[1]["task_id"],
+            )
+            self.assertEqual(
+                invocations_after_continue[0]["attempt_id"],
+                invocations_after_continue[1]["attempt_id"],
+            )
+            self.assertNotEqual(
+                invocations_after_continue[0]["pid"],
+                invocations_after_continue[1]["pid"],
+            )
+            interrupted_attempt = (
+                invocations_after_continue[0]["task_id"],
+                invocations_after_continue[0]["attempt_id"],
+            )
+            self.assertEqual(
+                sum(
+                    1
+                    for invocation in invocations_after_continue
+                    if (
+                        invocation["task_id"],
+                        invocation["attempt_id"],
+                    )
+                    == interrupted_attempt
+                ),
+                2,
+            )
+
+            resumed_completed = subprocess.run(
+                [
+                    "python3",
+                    "-m",
+                    "agentteam_runtime.agentteam",
+                    "pursue",
+                    "--project-root",
+                    str(repo),
+                    "--taskpack-id",
+                    "process-recovery",
+                    "--resume",
+                    "--allow-review-gate-follow-up",
+                    "--json",
+                ],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=False,
+                timeout=20,
+            )
+            self.assertEqual(resumed_completed.returncode, 0, resumed_completed.stderr)
+            resumed_summary = json.loads(resumed_completed.stdout)
+            self.assertEqual(resumed_summary["stop_reason"], "max_rounds_reached")
+            self.assertEqual(resumed_summary["rounds_completed"], 2)
+            self.assertEqual(
+                [item["taskpack_id"] for item in resumed_summary["runs"]],
+                ["process-recovery", "process-recovery-r2"],
+            )
+            self.assertEqual(resumed_summary["recovery"]["repeated_completed_rounds"], 0)
+            all_invocations = [
+                json.loads(line)
+                for line in invocation_log.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            resumed_invocations = all_invocations[len(invocations_after_continue) :]
+            self.assertTrue(resumed_invocations)
+            completed_round_task_ids = {
+                invocation["task_id"] for invocation in invocations_after_continue
+            }
+            self.assertTrue(
+                all(
+                    invocation["task_id"] not in completed_round_task_ids
+                    for invocation in resumed_invocations
+                )
+            )
+
+
+    def test_continue_refreshes_a_stopped_scheduler_without_inflight_attempts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run"
+            state_path = run_dir / "state" / "two_phase_scheduler_state.json"
+            _write_json(
+                state_path,
+                {
+                    "scheduler_status": "stopped",
+                    "inflight_attempts": [],
+                    "backlog": {
+                        "items": [
+                            {
+                                "task_id": "TASK-NEXT",
+                                "task_status": "ready",
+                            }
+                        ]
+                    },
+                },
+            )
+
+            result = agentteam_module._refresh_inflight_leases(run_dir)
+
+            self.assertEqual(result["refreshed_count"], 0)
+            self.assertTrue(result["scheduler_resumed"])
+            self.assertEqual(result["continued_from_scheduler_status"], "stopped")
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(state["scheduler_status"], "running")
+            self.assertEqual(state["continued_from_scheduler_status"], "stopped")
+            self.assertTrue(state["continued_at"])
 
 
     def test_pursue_resume_fails_closed_until_latest_run_is_continued(self):

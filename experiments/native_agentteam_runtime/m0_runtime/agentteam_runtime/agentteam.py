@@ -41,6 +41,7 @@ from .m0_runtime import (
 from .operator_control import (
     build_run_liveness_summary,
     cleanup_stale_runs,
+    consume_run_stop_request,
     read_event_records_since,
     stop_run,
 )
@@ -3838,6 +3839,7 @@ def _handle_continue(args):
 
     _write_progress(f"profile loaded: {profile.get('project_key') or project_root.name}")
     _write_progress(f"continuing taskpack: {taskpack_id}")
+    stop_request_resume = consume_run_stop_request(run_dir)
     lease_refresh = _refresh_inflight_leases(run_dir)
     completed = _run_frozen_taskpack(
         frozen_dir,
@@ -3886,6 +3888,7 @@ def _handle_continue(args):
         "continue_status": "continued",
         "status": _submit_status_from_run(run),
         "taskpack_id": taskpack_id,
+        "stop_request_resume": stop_request_resume,
         "lease_refresh": lease_refresh,
         "runtime_release": release_record,
         "run": run,
@@ -3991,21 +3994,40 @@ def _refresh_inflight_leases(run_dir):
     state_path = Path(run_dir) / "state" / "two_phase_scheduler_state.json"
     state = _read_json_if_exists(state_path)
     attempts = state.get("inflight_attempts") if isinstance(state, dict) else None
-    if not isinstance(attempts, list) or not attempts:
+    if not isinstance(state, dict) or not state:
         return {"refreshed_count": 0}
+    if not isinstance(attempts, list):
+        attempts = []
     lease_timeout = state.get("lease_timeout_seconds", 3600)
     if not isinstance(lease_timeout, int) or lease_timeout < 0:
         lease_timeout = 3600
-    expires_at = _format_utc_timestamp(datetime.now(UTC) + timedelta(seconds=max(lease_timeout, 60)))
+    continued_at = _format_utc_timestamp(datetime.now(UTC))
+    expires_at = _format_utc_timestamp(
+        datetime.now(UTC) + timedelta(seconds=max(lease_timeout, 60))
+    )
     refreshed_count = 0
     for attempt in attempts:
         if isinstance(attempt, dict):
             attempt["lease_expires_at"] = expires_at
             refreshed_count += 1
-    if refreshed_count:
+    previous_status = state.get("scheduler_status")
+    resumed_scheduler = previous_status in {"stopped", "stop_requested"}
+    if refreshed_count or resumed_scheduler:
         state["scheduler_status"] = "running"
+        if resumed_scheduler:
+            state["continued_from_scheduler_status"] = previous_status
+            state["continued_at"] = continued_at
         _write_json(state_path, state)
-    return {"refreshed_count": refreshed_count, "lease_expires_at": expires_at}
+    result = {
+        "refreshed_count": refreshed_count,
+        "scheduler_resumed": resumed_scheduler,
+    }
+    if refreshed_count:
+        result["lease_expires_at"] = expires_at
+    if resumed_scheduler:
+        result["continued_at"] = continued_at
+        result["continued_from_scheduler_status"] = previous_status
+    return result
 
 
 def _profile_feishu_value(args, profile, field):
