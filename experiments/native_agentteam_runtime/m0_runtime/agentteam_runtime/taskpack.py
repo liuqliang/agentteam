@@ -14,6 +14,11 @@ from .decision_runtime import (
     DecisionRuntimeError,
     validate_taskpack_decision_contract,
 )
+from .independent_review import (
+    CANONICAL_REVIEWER_ROLE,
+    REVIEWER_ROLE_ALIASES,
+    REVIEW_WORK_TYPES,
+)
 from .model_routing import (
     default_model_routing_policy,
     validate_model_routing_policy,
@@ -2189,6 +2194,7 @@ def validate_taskpack(taskpack_dir):
     backlog = loaded["backlog"]
     verification = loaded["verification"]
     project_root_value = taskpack.get("project_root")
+    project_root = None
     taskpack_id = None
 
     if taskpack.get("taskpack_schema_version") != TASKPACK_SCHEMA_VERSION:
@@ -2487,6 +2493,12 @@ def validate_taskpack(taskpack_dir):
             errors,
             allow_whitespace=False,
         )
+        _validate_expected_output_artifact_files(
+            item.get("expected_output_artifacts"),
+            task_id_label,
+            project_root,
+            errors,
+        )
         write_scope = item.get("write_scope", [])
         benchmark_repository_scope = (
             taskpack.get("execution_mode")
@@ -2595,15 +2607,21 @@ def validate_taskpack(taskpack_dir):
 
 
 def _validate_independent_review_tasks(items, errors):
-    """Validate only explicitly declared reviewer tasks; legacy taskpacks are unchanged."""
+    """Require one canonical, read-only review stage when a review is declared."""
     by_id = {
         item.get("task_id"): item
         for item in items
         if isinstance(item, dict) and isinstance(item.get("task_id"), str)
     }
     for item in by_id.values():
-        if item.get("required_role") not in {"reviewer", "code_reviewer"}:
+        role = item.get("required_role")
+        work_type = item.get("work_type")
+        if role not in REVIEWER_ROLE_ALIASES and work_type not in REVIEW_WORK_TYPES:
             continue
+        if role != CANONICAL_REVIEWER_ROLE:
+            errors.append(
+                f"{item['task_id']} independent reviewer must use canonical role reviewer"
+            )
         implementation_dependencies = [
             dependency_id
             for dependency_id in item.get("depends_on", [])
@@ -2615,9 +2633,43 @@ def _validate_independent_review_tasks(items, errors):
                 f"{item['task_id']} independent reviewer must depend on exactly "
                 "one implementation_worker or repair_worker task"
             )
-        if item.get("work_type") not in {None, "semantic_review", "code_review"}:
+        if work_type not in REVIEW_WORK_TYPES:
             errors.append(
                 f"{item['task_id']} reviewer work_type must be semantic_review or code_review"
+            )
+        if item.get("backlog_status") != "ready":
+            errors.append(f"{item['task_id']} independent reviewer must be ready")
+        if item.get("blockers") != []:
+            errors.append(
+                f"{item['task_id']} independent reviewer must use depends_on instead of blockers"
+            )
+        if item.get("expected_output_artifacts") not in (None, []):
+            errors.append(
+                f"{item['task_id']} independent reviewer output is controller-persisted; "
+                "expected_output_artifacts must be empty"
+            )
+
+
+def _validate_expected_output_artifact_files(
+    artifacts,
+    task_id_label,
+    project_root,
+    errors,
+):
+    if not isinstance(artifacts, list):
+        return
+    for artifact in artifacts:
+        if not isinstance(artifact, str) or not artifact:
+            continue
+        path = Path(artifact)
+        if path.is_absolute() or _write_scope_escapes_repository(path):
+            continue
+        if artifact.endswith("/") or (
+            project_root is not None and (project_root / path).is_dir()
+        ):
+            errors.append(
+                f"{task_id_label} expected_output_artifacts must reference files, "
+                f"not directories: {artifact}"
             )
 
 

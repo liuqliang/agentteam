@@ -7,6 +7,11 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
+from .independent_review import (
+    CANONICAL_REVIEWER_ROLE,
+    REVIEWER_ROLE_ALIASES,
+    REVIEW_WORK_TYPES,
+)
 from .model_invocation import (
     InvocationLifecycle,
     ModelInvocationCall,
@@ -50,6 +55,10 @@ REQUIRED_TASKPACK_FILES = [
     "README.md",
 ]
 AUTHOR_OUTPUT_EXCERPT_CHARS = 2000
+INDEPENDENT_REVIEW_STRUCTURAL_BLOCKER = (
+    "isolated_integration_and_controller_verification_required"
+)
+INDEPENDENT_REVIEW_WRITE_SCOPE = ".agentteam/generated/"
 
 
 def draft_taskpack_from_goal(
@@ -1640,14 +1649,16 @@ def _author_prompt(
         "- agent_pool contains at least one idle agent with role implementation_worker",
         "- backlog.items contains at least one ready item with required_role implementation_worker",
         (
-            "- when the goal requires independent semantic review, declare a distinct idle reviewer "
-            "agent and a reviewer task with work_type semantic_review that depends directly on exactly "
-            "one implementation_worker task; the runtime supplies the lineage-bound output contract"
+            "- when the goal requires independent semantic review, declare a distinct idle agent with "
+            "the exact role reviewer and a ready reviewer task with work_type semantic_review, "
+            "blockers=[], and exactly one direct implementation_worker dependency; the runtime supplies "
+            "the lineage-bound output contract"
         ),
         (
             "- reviewer tasks emit output.independent_review with accept, repair, replan, or "
-            "escalate_l3; they do not modify or approve their own implementation and passing tests "
-            "remain controller evidence rather than semantic acceptance"
+            "escalate_l3 and expected_output_artifacts=[]; they do not modify or approve their own "
+            "implementation, the controller persists the review, and passing tests remain controller "
+            "evidence rather than semantic acceptance"
         ),
         (
             "- risk_target routing is mechanical: treat missing or unclear risk_target as L2; "
@@ -2133,6 +2144,130 @@ def _ensure_repo_map_agent(agent_pool):
         role_runtime_profiles[REPO_MAP_ROLE] = {"adapter": "codex"}
 
 
+def _canonicalize_independent_review_routing(agent_pool, backlog):
+    if not isinstance(agent_pool, dict) or not isinstance(backlog, dict):
+        return
+    items = backlog.get("items")
+    if not isinstance(items, list):
+        return
+    review_items = [item for item in items if _is_review_like_item(item)]
+    if not review_items:
+        return
+
+    for item in review_items:
+        item["required_role"] = CANONICAL_REVIEWER_ROLE
+        if item.get("work_type") not in REVIEW_WORK_TYPES:
+            item["work_type"] = "semantic_review"
+        blockers = item.get("blockers")
+        if isinstance(blockers, list):
+            item["blockers"] = [
+                blocker
+                for blocker in blockers
+                if blocker != INDEPENDENT_REVIEW_STRUCTURAL_BLOCKER
+            ]
+            if not item["blockers"]:
+                item["backlog_status"] = "ready"
+        item["write_scope"] = [INDEPENDENT_REVIEW_WRITE_SCOPE]
+        item["expected_output_artifacts"] = []
+        item["required_deliverables"] = ["independent_semantic_review"]
+
+    _ensure_canonical_reviewer_agent(agent_pool)
+
+
+def _is_review_like_item(item):
+    return isinstance(item, dict) and (
+        item.get("required_role") in REVIEWER_ROLE_ALIASES
+        or item.get("work_type") in REVIEW_WORK_TYPES
+    )
+
+
+def _ensure_canonical_reviewer_agent(agent_pool):
+    agents = agent_pool.get("agents")
+    if not isinstance(agents, list):
+        agents = []
+        agent_pool["agents"] = agents
+    reviewer_agents = [
+        agent
+        for agent in agents
+        if isinstance(agent, dict) and agent.get("role") in REVIEWER_ROLE_ALIASES
+    ]
+    if not reviewer_agents:
+        reviewer_agents = [
+            {
+                "agent_id": "agent-reviewer-1",
+                "role": CANONICAL_REVIEWER_ROLE,
+                "status": "idle",
+                "inbox_path": "mailboxes/agent-reviewer-1/inbox.jsonl",
+                "outbox_path": "mailboxes/agent-reviewer-1/outbox.jsonl",
+            }
+        ]
+        agents.append(reviewer_agents[0])
+    for agent in reviewer_agents:
+        agent["role"] = CANONICAL_REVIEWER_ROLE
+        agent["status"] = "idle"
+        agent_id = agent.get("agent_id")
+        if agent_id and not agent.get("inbox_path"):
+            agent["inbox_path"] = f"mailboxes/{agent_id}/inbox.jsonl"
+        if agent_id and not agent.get("outbox_path"):
+            agent["outbox_path"] = f"mailboxes/{agent_id}/outbox.jsonl"
+
+    for field in (
+        "role_runtime_profiles",
+        "role_prompt_contracts",
+        "role_context_packages",
+    ):
+        role_map = agent_pool.get(field)
+        if not isinstance(role_map, dict):
+            continue
+        reviewer_value = role_map.get(CANONICAL_REVIEWER_ROLE)
+        if reviewer_value is None:
+            for alias in sorted(REVIEWER_ROLE_ALIASES):
+                if alias in role_map:
+                    reviewer_value = role_map[alias]
+                    break
+        for alias in REVIEWER_ROLE_ALIASES - {CANONICAL_REVIEWER_ROLE}:
+            role_map.pop(alias, None)
+        if reviewer_value is not None:
+            role_map[CANONICAL_REVIEWER_ROLE] = reviewer_value
+    role_profiles = agent_pool.get("role_runtime_profiles")
+    if isinstance(role_profiles, dict):
+        role_profiles.setdefault(CANONICAL_REVIEWER_ROLE, {"adapter": "codex"})
+
+
+def _canonicalize_existing_directory_output_artifacts(backlog, project_root):
+    if not isinstance(backlog, dict) or not project_root:
+        return
+    try:
+        root = Path(project_root).resolve()
+    except (OSError, RuntimeError, TypeError):
+        return
+    items = backlog.get("items")
+    if not isinstance(items, list):
+        return
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        expected = item.get("expected_output_artifacts")
+        if not isinstance(expected, list):
+            continue
+        item["expected_output_artifacts"] = [
+            artifact
+            for artifact in expected
+            if not _artifact_path_is_directory(root, artifact)
+        ]
+
+
+def _artifact_path_is_directory(project_root, artifact):
+    if not isinstance(artifact, str) or not artifact:
+        return False
+    if artifact.endswith("/"):
+        return True
+    path = Path(artifact)
+    if path.is_absolute() or ".." in path.parts:
+        return False
+    return (project_root / path).is_dir()
+
+
 def _remove_repo_map_handoff_dependency(item):
     input_artifacts = item.get("input_artifacts")
     if isinstance(input_artifacts, list):
@@ -2293,6 +2428,11 @@ def _canonicalize_codex_taskpack_files(taskpack_dir):
             goal_kind=goal_kind,
             effective_goal=effective_goal,
         )
+        _canonicalize_existing_directory_output_artifacts(
+            backlog,
+            taskpack_data.get("project_root"),
+        )
+        _canonicalize_independent_review_routing(agent_pool, backlog)
         if isinstance(agent_pool, dict):
             _write_json(agent_pool_path, agent_pool)
         _write_json(backlog_path, backlog)

@@ -69,6 +69,7 @@ from .decision_runtime import (
 from .independent_review import (
     IndependentReviewError,
     build_review_dispatch_contract,
+    classify_independent_review_attempt,
     is_independent_reviewer_task,
     publish_independent_review,
     validate_independent_review,
@@ -125,6 +126,7 @@ WORKER_USAGE_STAGE_BY_ROLE = {
     "implementation_worker": "implementation_worker",
     "reviewer": "review_or_repair",
     "code_reviewer": "review_or_repair",
+    "semantic_reviewer": "review_or_repair",
     "repair_worker": "review_or_repair",
     "review_or_repair": "review_or_repair",
     "follow_up_author": "follow_up_author",
@@ -1320,7 +1322,11 @@ class TwoPhaseFileScheduler:
             and diff_audit["actual_changed_files"]
             else None
         )
-        outcome = classify_attempt_outcome(runtime_result, task, diff_audit=diff_audit)
+        outcome = (
+            classify_independent_review_attempt(runtime_result, diff_audit)
+            if is_independent_reviewer_task(task)
+            else classify_attempt_outcome(runtime_result, task, diff_audit=diff_audit)
+        )
         deferred_verification = _controller_verification_recovery(
             runtime_result,
             task,
@@ -1431,7 +1437,10 @@ class TwoPhaseFileScheduler:
             ),
         }
         result.update(_runtime_evidence_summary(task, runtime_result))
-        if is_independent_reviewer_task(task):
+        if (
+            is_independent_reviewer_task(task)
+            and outcome["validation_status"] == "accepted"
+        ):
             try:
                 result.update(
                     self._process_independent_review(
@@ -1465,6 +1474,7 @@ class TwoPhaseFileScheduler:
             and self.project_root is not None
             and inflight.get("worktree_path")
             and diff_audit is not None
+            and not is_independent_reviewer_task(task)
         ):
             code_state = publish_attempt_code_state(
                 self.decision_binding,

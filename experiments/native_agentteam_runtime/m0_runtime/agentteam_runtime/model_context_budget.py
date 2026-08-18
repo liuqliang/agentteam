@@ -42,6 +42,7 @@ _TOOL_BUDGET_ROLE_GROUPS = {
     "taskpack_author": "taskpack_author",
     "reviewer": "review_or_control",
     "code_reviewer": "review_or_control",
+    "semantic_reviewer": "review_or_control",
     "repair_worker": "implementation",
     "review_or_repair": "review_or_control",
     "evaluator": "review_or_control",

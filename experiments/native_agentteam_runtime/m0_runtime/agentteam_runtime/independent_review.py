@@ -15,7 +15,12 @@ from .experiment_contract import canonical_json_bytes
 
 REVIEW_SCHEMA_VERSION = "independent_semantic_review.v1"
 REVIEW_RECOMMENDATIONS = ("accept", "repair", "replan", "escalate_l3")
-REVIEWER_ROLES = {"reviewer", "code_reviewer"}
+CANONICAL_REVIEWER_ROLE = "reviewer"
+REVIEWER_ROLE_ALIASES = frozenset(
+    {CANONICAL_REVIEWER_ROLE, "code_reviewer", "semantic_reviewer"}
+)
+REVIEW_WORK_TYPES = frozenset({"semantic_review", "code_review"})
+REVIEWER_ROLES = REVIEWER_ROLE_ALIASES
 
 
 class IndependentReviewError(RuntimeError):
@@ -24,6 +29,46 @@ class IndependentReviewError(RuntimeError):
 
 def is_independent_reviewer_task(task):
     return isinstance(task, dict) and task.get("required_role") in REVIEWER_ROLES
+
+
+def classify_independent_review_attempt(runtime_result, diff_audit=None):
+    """Validate the read-only runtime envelope before accepting review semantics."""
+    if runtime_result.get("result_status") != "completed":
+        status = runtime_result.get("result_status")
+        return {
+            "validation_status": "rejected",
+            "failure_category": (
+                status if status in {"blocked", "cancelled"} else "runtime_error"
+            ),
+            "retryable": status not in {"blocked", "cancelled"},
+        }
+    if runtime_result.get("changed_files"):
+        return {
+            "validation_status": "rejected",
+            "failure_category": "reviewer_source_change",
+            "retryable": False,
+        }
+    if isinstance(diff_audit, dict):
+        if diff_audit.get("actual_changed_files"):
+            return {
+                "validation_status": "rejected",
+                "failure_category": "reviewer_source_change",
+                "retryable": False,
+            }
+        if diff_audit.get("diff_status") != "matched":
+            return {
+                "validation_status": "rejected",
+                "failure_category": "diff_mismatch",
+                "retryable": False,
+            }
+    return {
+        "validation_status": "accepted",
+        "failure_category": None,
+        "retryable": False,
+        "semantic_validation": None,
+        "semantic_review_required": False,
+        "semantic_review_reasons": [],
+    }
 
 
 def build_review_dispatch_contract(task, dependency_result):

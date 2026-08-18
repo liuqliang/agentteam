@@ -1,5 +1,7 @@
+import copy
 import hashlib
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,10 +18,18 @@ from agentteam_runtime.follow_up_queue import build_follow_up_queue_summary
 from agentteam_runtime.independent_review import (
     IndependentReviewError,
     build_review_dispatch_contract,
+    classify_independent_review_attempt,
     publish_independent_review,
     validate_independent_review,
 )
-from agentteam_runtime.taskpack import _validate_independent_review_tasks
+from agentteam_runtime.taskpack import (
+    TaskpackValidationError,
+    _validate_independent_review_tasks,
+    draft_taskpack_files,
+    load_taskpack,
+    validate_taskpack,
+)
+from agentteam_runtime.taskpack_author import _canonicalize_codex_taskpack_files
 from agentteam_runtime.two_phase_scheduler import TwoPhaseFileScheduler
 
 
@@ -96,7 +106,283 @@ def _review(contract, recommendation="accept"):
     }
 
 
+def _init_repo(path):
+    path.mkdir(parents=True)
+    subprocess.run(
+        ["git", "init"],
+        cwd=path,
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=path, check=True)
+    subprocess.run(["git", "config", "user.name", "Test User"], cwd=path, check=True)
+    (path / "README.md").write_text("# fixture\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=path, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "init"],
+        cwd=path,
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+
+
 class IndependentReviewTests(unittest.TestCase):
+    def test_scheduler_dispatches_and_accepts_read_only_reviewer_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            agent_pool_path = root / "agent_pool.json"
+            backlog_path = root / "backlog.json"
+            output_dir = root / "run"
+            agent_pool_path.write_text(
+                json.dumps(
+                    {
+                        "scheduler_agent_id": "agent-scheduler",
+                        "agents": [
+                            {
+                                "agent_id": "agent-reviewer",
+                                "role": "reviewer",
+                                "status": "idle",
+                                "inbox_path": "mailboxes/agent-reviewer/inbox.jsonl",
+                                "outbox_path": "mailboxes/agent-reviewer/outbox.jsonl",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            implementation_task = {
+                "task_id": "TASK-IMPLEMENT",
+                "milestone_id": "M0",
+                "required_role": "implementation_worker",
+                "backlog_status": "done",
+                "depends_on": [],
+                "blockers": [],
+                "read_scope": ["."],
+                "write_scope": ["src/"],
+            }
+            review_task = {
+                **_review_task(),
+                "objective": "Review the exact integrated implementation.",
+                "work_type": "semantic_review",
+                "required_deliverables": ["independent_semantic_review"],
+                "backlog_status": "ready",
+                "blockers": [],
+                "read_scope": ["."],
+                "write_scope": [".agentteam/generated/"],
+                "expected_output_artifacts": [],
+            }
+            backlog_path.write_text(
+                json.dumps({"items": [implementation_task, review_task]}),
+                encoding="utf-8",
+            )
+            scheduler = TwoPhaseFileScheduler(
+                agent_pool_path,
+                backlog_path,
+                output_dir,
+                clock=FixedClock(),
+                max_inflight=1,
+                max_attempts=1,
+            )
+            scheduler.state["steps"].append(
+                {
+                    "step_id": "STEP-0001-TASK-IMPLEMENT",
+                    "task_id": "TASK-IMPLEMENT",
+                    "step_status": "completed",
+                    "result": _implementation_result(),
+                }
+            )
+
+            dispatch = scheduler.dispatch_ready()
+
+            self.assertEqual(dispatch["dispatched_task_ids"], ["TASK-REVIEW"])
+            inflight = scheduler.state["inflight_attempts"][0]
+            contract = scheduler._review_dispatch_contract(review_task)
+            runtime_result = {
+                "message_id": f"RESULT-{inflight['message_id']}",
+                "from_agent": "agent-reviewer",
+                "to_agent": "agent-scheduler",
+                "message_type": "runtime_result",
+                "correlation_id": inflight["correlation_id"],
+                "created_at": "2026-08-18T03:00:00Z",
+                "payload": {
+                    "source_message_id": inflight["message_id"],
+                    "task_id": inflight["task_id"],
+                    "attempt_id": inflight["attempt_id"],
+                    "lease_id": inflight["lease_id"],
+                    "result_status": "completed",
+                    "changed_files": [],
+                    "output": {"independent_review": _review(contract)},
+                },
+            }
+            outbox_path = Path(inflight["outbox_path"])
+            outbox_path.parent.mkdir(parents=True, exist_ok=True)
+            outbox_path.write_text(
+                json.dumps(runtime_result, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+
+            collected = scheduler.collect_ready_results()
+
+            self.assertEqual(collected["collected_task_ids"], ["TASK-REVIEW"])
+            result = collected["results"][0]
+            self.assertEqual(result["validation_status"], "accepted")
+            self.assertEqual(result["task_status"], "done")
+            self.assertEqual(result["completion_policy"], "independent_review_accept")
+            self.assertTrue(Path(result["independent_review_artifact_path"]).is_file())
+            tasks = {
+                item["task_id"]: item for item in scheduler.state["backlog"]["items"]
+            }
+            self.assertEqual(tasks["TASK-REVIEW"]["backlog_status"], "done")
+
+    def test_review_runtime_envelope_is_read_only_and_not_implementation_shaped(self):
+        matched = {
+            "diff_status": "matched",
+            "actual_changed_files": [],
+        }
+        accepted = classify_independent_review_attempt(
+            {
+                "result_status": "completed",
+                "changed_files": [],
+                "output": {"independent_review": {}},
+            },
+            matched,
+        )
+        self.assertEqual(accepted["validation_status"], "accepted")
+        self.assertIsNone(accepted["semantic_validation"])
+
+        changed = classify_independent_review_attempt(
+            {"result_status": "completed", "changed_files": ["src/change.py"]},
+            matched,
+        )
+        self.assertEqual(changed["failure_category"], "reviewer_source_change")
+
+        failed = classify_independent_review_attempt(
+            {"result_status": "failed", "changed_files": []},
+            matched,
+        )
+        self.assertEqual(failed["failure_category"], "runtime_error")
+
+    def test_codex_author_canonicalizes_real_review_dogfood_shape(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            drafts = root / "drafts"
+            _init_repo(repo)
+            (repo / "src").mkdir()
+            result = draft_taskpack_files(
+                project_root=repo,
+                goal="Implement a bounded runtime feature with independent semantic review.",
+                draft_root=drafts,
+                taskpack_id="review-canonicalization",
+                write_scope=["src"],
+                risk_target="L1",
+            )
+            taskpack_dir = Path(result["taskpack_dir"])
+            loaded = load_taskpack(taskpack_dir)
+            implementation = loaded["backlog"]["items"][0]
+            implementation["expected_output_artifacts"] = ["src"]
+            reviewer = copy.deepcopy(implementation)
+            reviewer.update(
+                {
+                    "task_id": "TASK-REVIEW",
+                    "objective": "Independently review the integrated implementation.",
+                    "required_role": "semantic_reviewer",
+                    "work_type": "audit",
+                    "depends_on": [implementation["task_id"]],
+                    "backlog_status": "blocked",
+                    "blockers": [
+                        "isolated_integration_and_controller_verification_required"
+                    ],
+                    "write_scope": [
+                        ".agentteam/generated/semantic_review_recommendation.json"
+                    ],
+                    "expected_output_artifacts": [
+                        ".agentteam/generated/semantic_review_recommendation.json"
+                    ],
+                }
+            )
+            loaded["backlog"]["items"].append(reviewer)
+            loaded["agent_pool"]["agents"].append(
+                {
+                    "agent_id": "agent-semantic-reviewer-1",
+                    "role": "semantic_reviewer",
+                    "status": "idle",
+                    "inbox_path": "mailboxes/agent-semantic-reviewer-1/inbox.jsonl",
+                    "outbox_path": "mailboxes/agent-semantic-reviewer-1/outbox.jsonl",
+                }
+            )
+            loaded["agent_pool"]["role_runtime_profiles"]["semantic_reviewer"] = {
+                "adapter": "codex"
+            }
+            for name, value in (
+                ("agent_pool.json", loaded["agent_pool"]),
+                ("backlog.json", loaded["backlog"]),
+            ):
+                (taskpack_dir / name).write_text(
+                    json.dumps(value, sort_keys=True),
+                    encoding="utf-8",
+                )
+
+            _canonicalize_codex_taskpack_files(taskpack_dir)
+
+            canonical = load_taskpack(taskpack_dir)
+            tasks = {
+                item["task_id"]: item for item in canonical["backlog"]["items"]
+            }
+            review_task = tasks["TASK-REVIEW"]
+            self.assertIn(implementation["task_id"], tasks)
+            self.assertEqual(
+                tasks[implementation["task_id"]]["expected_output_artifacts"],
+                [],
+            )
+            self.assertEqual(review_task["required_role"], "reviewer")
+            self.assertEqual(review_task["work_type"], "semantic_review")
+            self.assertEqual(review_task["backlog_status"], "ready")
+            self.assertEqual(review_task["blockers"], [])
+            self.assertEqual(review_task["expected_output_artifacts"], [])
+            self.assertEqual(review_task["write_scope"], [".agentteam/generated/"])
+            self.assertEqual(
+                review_task["required_deliverables"],
+                ["independent_semantic_review"],
+            )
+            roles = [agent["role"] for agent in canonical["agent_pool"]["agents"]]
+            self.assertIn("reviewer", roles)
+            self.assertNotIn("semantic_reviewer", roles)
+            self.assertIn("reviewer", canonical["agent_pool"]["role_runtime_profiles"])
+            self.assertNotIn(
+                "semantic_reviewer",
+                canonical["agent_pool"]["role_runtime_profiles"],
+            )
+            self.assertEqual(validate_taskpack(taskpack_dir)["status"], "accepted")
+
+    def test_taskpack_validation_rejects_existing_directory_as_output_artifact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            drafts = root / "drafts"
+            _init_repo(repo)
+            (repo / "src").mkdir()
+            result = draft_taskpack_files(
+                project_root=repo,
+                goal="Implement a bounded runtime feature.",
+                draft_root=drafts,
+                taskpack_id="directory-output",
+                write_scope=["src"],
+                risk_target="L1",
+            )
+            backlog_path = Path(result["taskpack_dir"]) / "backlog.json"
+            backlog = json.loads(backlog_path.read_text(encoding="utf-8"))
+            backlog["items"][0]["expected_output_artifacts"] = ["src"]
+            backlog_path.write_text(json.dumps(backlog), encoding="utf-8")
+
+            with self.assertRaisesRegex(
+                TaskpackValidationError,
+                "must reference files, not directories",
+            ):
+                validate_taskpack(result["taskpack_dir"])
+
     def test_contract_rejects_self_review_and_controller_lineage_changes(self):
         contract = build_review_dispatch_contract(_review_task(), _implementation_result())
         review = _review(contract)
@@ -384,6 +670,9 @@ class IndependentReviewTests(unittest.TestCase):
                     "required_role": "reviewer",
                     "work_type": "semantic_review",
                     "depends_on": ["TASK-IMPLEMENT"],
+                    "backlog_status": "ready",
+                    "blockers": [],
+                    "expected_output_artifacts": [],
                 },
             ],
             errors,
@@ -395,7 +684,11 @@ class IndependentReviewTests(unittest.TestCase):
                 {
                     "task_id": "TASK-REVIEW",
                     "required_role": "reviewer",
+                    "work_type": "semantic_review",
                     "depends_on": [],
+                    "backlog_status": "ready",
+                    "blockers": [],
+                    "expected_output_artifacts": [],
                 }
             ],
             errors,
