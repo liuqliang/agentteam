@@ -168,6 +168,138 @@ def build_review_dispatch_contract(
     }
 
 
+def build_independent_review_output_schema(
+    dispatch_contract,
+    *,
+    reviewer_agent_id,
+    reviewer_role,
+):
+    """Build the strict Codex final-output schema for one review dispatch."""
+    _require_string(reviewer_agent_id, "reviewer_agent_id", 200)
+    _require_string(reviewer_role, "reviewer_role", 100)
+    if not isinstance(dispatch_contract, dict):
+        raise IndependentReviewError(
+            "independent semantic-review contract is unavailable"
+        )
+    schema_version = dispatch_contract.get("schema_version")
+    if schema_version not in {
+        REVIEW_SCHEMA_VERSION,
+        MILESTONE_REVIEW_SCHEMA_VERSION,
+    }:
+        raise IndependentReviewError(
+            "independent semantic-review contract schema is unsupported"
+        )
+    recommendations = dispatch_contract.get("recommendation_values")
+    if recommendations != list(REVIEW_RECOMMENDATIONS):
+        raise IndependentReviewError(
+            "independent semantic-review recommendation contract is invalid"
+        )
+
+    review_properties = {
+        "schema_version": {
+            "type": "string",
+            "enum": [schema_version],
+        },
+        "recommendation": {
+            "type": "string",
+            "enum": list(REVIEW_RECOMMENDATIONS),
+        },
+        "task_or_milestone": {
+            "type": "string",
+            "enum": [dispatch_contract["task_or_milestone"]],
+        },
+        "reviewed_code_state": _reviewed_code_state_output_schema(),
+        "evidence_references": _compact_string_array_output_schema(
+        ),
+        "rationale": {"type": "string"},
+        "unresolved_items": _compact_string_array_output_schema(
+        ),
+        "reviewer": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "agent_id": {
+                    "type": "string",
+                    "enum": [reviewer_agent_id],
+                },
+                "role": {
+                    "type": "string",
+                    "enum": [reviewer_role],
+                },
+            },
+            "required": ["agent_id", "role"],
+        },
+    }
+    if schema_version == MILESTONE_REVIEW_SCHEMA_VERSION:
+        review_properties.update(
+            {
+                "review_scope": {
+                    "type": "string",
+                    "enum": [MILESTONE_REVIEW_SCOPE],
+                },
+                "reviewed_task_ids": _lineage_array_output_schema(),
+                "reviewed_attempt_ids": _lineage_array_output_schema(),
+                "controller_verifications": {
+                    "type": "array",
+                    "items": _controller_verification_output_schema(
+                        milestone=True,
+                    ),
+                },
+            }
+        )
+    else:
+        review_properties.update(
+            {
+                "reviewed_task_id": {
+                    "type": "string",
+                    "enum": [dispatch_contract["reviewed_task_id"]],
+                },
+                "reviewed_attempt_id": {
+                    "type": "string",
+                    "enum": [dispatch_contract["reviewed_attempt_id"]],
+                },
+                "controller_verification": (
+                    _controller_verification_output_schema(milestone=False)
+                ),
+            }
+        )
+
+    required_fields = list(dispatch_contract.get("required_fields") or [])
+    if set(required_fields) != set(review_properties):
+        raise IndependentReviewError(
+            "independent semantic-review required_fields are invalid"
+        )
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "result_status": {
+                "type": "string",
+                "enum": ["completed"],
+            },
+            "changed_files": {
+                "type": "array",
+                "items": {"type": "string"},
+                "maxItems": 0,
+            },
+            "output": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "independent_review": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": review_properties,
+                        "required": required_fields,
+                    }
+                },
+                "required": ["independent_review"],
+            },
+        },
+        "required": ["result_status", "changed_files", "output"],
+    }
+
+
 def validate_independent_review(
     review,
     *,
@@ -258,6 +390,56 @@ def validate_independent_review(
     if recommendation == "escalate_l3" and not review["unresolved_items"]:
         raise IndependentReviewError("escalate_l3 recommendation requires unresolved_items")
     return deepcopy(review)
+
+
+def _reviewed_code_state_output_schema():
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "commit_sha": {"type": "string"},
+            "artifact_id": {"type": ["string", "null"]},
+            "git_object_format": {"type": ["string", "null"]},
+        },
+        "required": ["commit_sha", "artifact_id", "git_object_format"],
+    }
+
+
+def _controller_verification_output_schema(*, milestone):
+    properties = {
+        "status": {"type": "string"},
+        "exit_code": {"type": ["integer", "null"]},
+        "additions_status": {"type": "string"},
+        "evidence_status": {"type": ["string", "null"]},
+        "acceptance_decision_id": {"type": ["string", "null"]},
+    }
+    if milestone:
+        properties.update(
+            {
+                "task_id": {"type": "string"},
+                "attempt_id": {"type": "string"},
+            }
+        )
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": properties,
+        "required": list(properties),
+    }
+
+
+def _compact_string_array_output_schema():
+    return {
+        "type": "array",
+        "items": {"type": "string"},
+    }
+
+
+def _lineage_array_output_schema():
+    return {
+        "type": "array",
+        "items": {"type": "string"},
+    }
 
 
 def publish_independent_review(

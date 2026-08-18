@@ -10,6 +10,10 @@ from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 
+from .independent_review import (
+    IndependentReviewError,
+    build_independent_review_output_schema,
+)
 from .integration_queue import integration_queue_path, upsert_integration_queue_item
 from .model_invocation import (
     ModelInvocationCall,
@@ -380,6 +384,21 @@ class CodexRuntimeAdapter:
             result_path.parent.mkdir(parents=True, exist_ok=True)
 
             prompt = self._build_prompt(message)
+            try:
+                output_schema_path = self._review_output_schema_path(
+                    message,
+                    result_path.parent,
+                )
+            except (IndependentReviewError, OSError) as exc:
+                return {
+                    "result_status": "failed",
+                    "changed_files": [],
+                    "output": {
+                        "adapter": "codex",
+                        "error": "review_output_schema_unavailable",
+                        "reason": _bounded_runtime_text(str(exc), 500),
+                    },
+                }
             context = invocation_context_from_message(
                 message,
                 model=self.model,
@@ -393,6 +412,7 @@ class CodexRuntimeAdapter:
                 self._build_command(
                     runtime_worktree_path,
                     result_path,
+                    output_schema_path=output_schema_path,
                 ),
                 context.get("reasoning_profile"),
             )
@@ -726,7 +746,27 @@ class CodexRuntimeAdapter:
             },
         }
 
-    def _build_command(self, worktree_path, result_path):
+    def _review_output_schema_path(self, message, fallback_root):
+        contract = message["payload"].get("independent_review_contract")
+        if not isinstance(contract, dict):
+            return None
+        schema = build_independent_review_output_schema(
+            contract,
+            reviewer_agent_id=message["payload"].get("agent_id"),
+            reviewer_role=message["payload"].get("agent_role"),
+        )
+        return _publish_codex_output_schema(
+            self.output_dir or fallback_root,
+            schema,
+        )
+
+    def _build_command(
+        self,
+        worktree_path,
+        result_path,
+        *,
+        output_schema_path=None,
+    ):
         if self.resume_session_id or self.resume_last:
             command = [*self.command, "resume"]
             if self.resume_last:
@@ -738,6 +778,8 @@ class CodexRuntimeAdapter:
             command.extend(self.extra_args)
             if "--json" not in command:
                 command.append("--json")
+            if output_schema_path is not None:
+                command.extend(["--output-schema", str(output_schema_path)])
             command.extend(["--output-last-message", str(result_path), "-"])
             return command
         command = [
@@ -752,6 +794,8 @@ class CodexRuntimeAdapter:
         command.extend(self.extra_args)
         if "--json" not in command:
             command.append("--json")
+        if output_schema_path is not None:
+            command.extend(["--output-schema", str(output_schema_path)])
         command.extend(["--output-last-message", str(result_path), "-"])
         return command
 
@@ -975,6 +1019,11 @@ class CodexRuntimeAdapter:
                 "The reviewer object must contain your dispatched agent_id and role. "
                 "accept requires unresolved_items=[]; escalate_l3 requires at least one unresolved item."
             ),
+            (
+                "evidence_references and unresolved_items must be JSON arrays of non-empty "
+                "compact strings; object entries are invalid. The Codex final response is "
+                "also constrained by a controller-generated JSON Schema."
+            ),
         ]
 
     def _repo_context_package_lines(self, message):
@@ -1081,6 +1130,37 @@ def _bounded_runtime_text(value, limit):
     if len(value) <= limit:
         return value
     return value[: max(0, limit - 15)] + "...[truncated]"
+
+
+def _publish_codex_output_schema(root, schema):
+    encoded = (
+        json.dumps(schema, sort_keys=True, separators=(",", ":")) + "\n"
+    ).encode("utf-8")
+    digest = hashlib.sha256(encoded).hexdigest()
+    path = Path(root) / "codex_output_schemas" / f"{digest}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        metadata = path.lstat()
+        if (
+            path.is_symlink()
+            or not path.is_file()
+            or metadata.st_nlink != 1
+            or path.read_bytes() != encoded
+        ):
+            raise IndependentReviewError(
+                "Codex review output schema conflicts with existing state"
+            )
+        return path.resolve()
+    descriptor = os.open(
+        path,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+        0o600,
+    )
+    with os.fdopen(descriptor, "wb") as handle:
+        handle.write(encoded)
+        handle.flush()
+        os.fsync(handle.fileno())
+    return path.resolve()
 
 
 def run_simulation(

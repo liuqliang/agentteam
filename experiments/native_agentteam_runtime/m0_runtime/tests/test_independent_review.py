@@ -7,6 +7,8 @@ import unittest
 from pathlib import Path
 import sys
 
+from jsonschema import Draft202012Validator
+
 
 RUNTIME_ROOT = Path(__file__).resolve().parents[1]
 if str(RUNTIME_ROOT) not in sys.path:
@@ -17,6 +19,7 @@ from agentteam_runtime.completion_summary import build_completion_summary
 from agentteam_runtime.follow_up_queue import build_follow_up_queue_summary
 from agentteam_runtime.independent_review import (
     IndependentReviewError,
+    build_independent_review_output_schema,
     build_review_dispatch_contract,
     classify_independent_review_attempt,
     publish_independent_review,
@@ -159,6 +162,34 @@ def _init_repo(path):
 
 
 class IndependentReviewTests(unittest.TestCase):
+    def test_reviewer_output_schema_requires_compact_string_evidence(self):
+        task = {
+            **_review_task(),
+            "review_scope": "milestone",
+        }
+        contract = build_review_dispatch_contract(
+            task,
+            [_implementation_result()],
+        )
+        schema = build_independent_review_output_schema(
+            contract,
+            reviewer_agent_id="agent-reviewer",
+            reviewer_role="reviewer",
+        )
+        Draft202012Validator.check_schema(schema)
+        validator = Draft202012Validator(schema)
+        result = {
+            "result_status": "completed",
+            "changed_files": [],
+            "output": {"independent_review": _review(contract)},
+        }
+
+        self.assertEqual(list(validator.iter_errors(result)), [])
+        result["output"]["independent_review"]["evidence_references"] = [
+            {"path": "review-context.json"}
+        ]
+        self.assertTrue(list(validator.iter_errors(result)))
+
     def test_scheduler_dispatches_and_accepts_read_only_reviewer_result(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

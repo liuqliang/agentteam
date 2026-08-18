@@ -981,6 +981,11 @@ class AdaptersMixin:
         self.assertNotIn("Read repo_context_path before selecting implementation files", prompt)
         self.assertNotIn("verification_additions", prompt)
         self.assertNotIn("operator_summary", prompt)
+        self.assertIn(
+            "evidence_references and unresolved_items must be JSON arrays",
+            prompt,
+        )
+        self.assertIn("object entries are invalid", prompt)
 
         task_message = deepcopy(message)
         task_message["payload"]["independent_review_contract"] = {
@@ -1067,12 +1072,17 @@ class AdaptersMixin:
         command = CodexRuntimeAdapter(command=["codex", "exec"])._build_command(
             "/tmp/worktree",
             "/tmp/result.json",
+            output_schema_path="/tmp/reviewer-output.schema.json",
         )
 
         self.assertIn("-C", command)
         self.assertIn("-s", command)
         self.assertIn("--json", command)
         self.assertIn("--output-last-message", command)
+        self.assertEqual(
+            _arg_value(command, "--output-schema"),
+            "/tmp/reviewer-output.schema.json",
+        )
         self.assertNotIn("-a", command)
         self.assertNotIn("--ask-for-approval", command)
 
