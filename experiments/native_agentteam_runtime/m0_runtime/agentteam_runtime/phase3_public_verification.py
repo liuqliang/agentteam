@@ -45,6 +45,7 @@ def materialize_public_verification_environment(
     image_reference,
     image_digest,
     destination_root,
+    python_relative_path="bin/python3.9",
     podman_path=_PODMAN,
 ):
     """Extract only the public testbed environment from a pinned OCI image."""
@@ -113,6 +114,7 @@ def materialize_public_verification_environment(
                 image_reference=image["reference"],
                 image_digest=image["digest"],
                 source_root=destination,
+                python_relative_path=python_relative_path,
             )
         except Exception:
             shutil.rmtree(destination, ignore_errors=True)
@@ -539,6 +541,11 @@ def main(argv=None):
     parser.add_argument("--image-digest", required=True)
     parser.add_argument("--destination-root", required=True)
     parser.add_argument("--authority-path", required=True)
+    parser.add_argument(
+        "--python-relative-path",
+        default="bin/python3.9",
+        help="Frozen Python path relative to the extracted testbed environment.",
+    )
     arguments = parser.parse_args(argv)
     authority_path = Path(arguments.authority_path)
     if (
@@ -554,6 +561,7 @@ def main(argv=None):
         image_reference=arguments.image_reference,
         image_digest=arguments.image_digest,
         destination_root=arguments.destination_root,
+        python_relative_path=arguments.python_relative_path,
     )
     payload = (
         json.dumps(authority, sort_keys=True, separators=(",", ":")) + "\n"

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import io
+import json
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -22,6 +25,7 @@ from agentteam_runtime.phase3_public_verification import (
     Phase3PublicVerificationError,
     _dependency_tree_identity,
     build_public_verification_environment,
+    main as public_verification_main,
     public_environment_host_command,
     public_environment_namespace_command,
     public_environment_taskpack_command,
@@ -52,6 +56,46 @@ def _environment(root, *, instance_id="fixture-instance"):
 
 
 class Phase3PublicVerificationTests(unittest.TestCase):
+    def test_cli_freezes_explicit_python_relative_path(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            authority_path = root / "authority.json"
+            authority = {"authority_sha256": "a" * 64}
+            with patch(
+                "agentteam_runtime.phase3_public_verification."
+                "materialize_public_verification_environment",
+                return_value=authority,
+            ) as materialize:
+                with redirect_stdout(io.StringIO()):
+                    public_verification_main(
+                        [
+                            "--instance-id",
+                            "fixture-instance",
+                            "--image-reference",
+                            IMAGE_REFERENCE,
+                            "--image-digest",
+                            IMAGE_DIGEST,
+                            "--destination-root",
+                            str(root / "testbed"),
+                            "--authority-path",
+                            str(authority_path),
+                            "--python-relative-path",
+                            "bin/python3.10",
+                        ]
+                    )
+
+            self.assertEqual(
+                json.loads(authority_path.read_text(encoding="ascii")),
+                authority,
+            )
+            materialize.assert_called_once_with(
+                instance_id="fixture-instance",
+                image_reference=IMAGE_REFERENCE,
+                image_digest=IMAGE_DIGEST,
+                destination_root=str(root / "testbed"),
+                python_relative_path="bin/python3.10",
+            )
+
     def test_live_evaluator_receives_only_selected_candidate_instances(self):
         candidates = {
             "instances_by_id": {
@@ -163,12 +207,15 @@ class Phase3PublicVerificationTests(unittest.TestCase):
             root = Path(temporary)
             repository = root / "repository"
             repository.mkdir()
+            runtime = root / "runtime"
+            runtime.mkdir()
+            (runtime / "runtime.txt").write_text("fixture\n", encoding="ascii")
             authority = _environment(root)
             tree = authority["dependency_tree"]
 
             descriptor = build_provider_sandbox_descriptor(
                 repository,
-                runtime_views=["/usr"],
+                runtime_views=[str(runtime)],
                 library_views=[
                     {
                         "source": tree["source"],
