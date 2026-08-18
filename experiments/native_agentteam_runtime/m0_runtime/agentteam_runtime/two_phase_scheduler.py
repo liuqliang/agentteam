@@ -3755,6 +3755,13 @@ class TwoPhaseFileScheduler:
             ),
             "source_task_status": result.get("task_status"),
         }
+        result_migration = result.get("migration")
+        if isinstance(result_migration, dict):
+            # _collect_result has already persisted this same result object in
+            # the source step. Keep that retained attempt evidence aligned
+            # with the authoritative migration record before the surrounding
+            # collect writes the source removal and pending handoff atomically.
+            result_migration.update(deepcopy(updates))
         self._update_migration_record(
             task_id,
             migration_context["migration_id"],

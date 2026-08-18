@@ -303,6 +303,157 @@ class IntegrationMixin:
             )
 
 
+    def test_two_phase_scheduler_late_source_result_is_retained_but_not_integrated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = tmp_path / "repo"
+            output_dir = tmp_path / "run"
+            agent_pool_path = tmp_path / "agent_pool.json"
+            _init_git_repo(repo)
+            backlog_path = _write_backlog(
+                tmp_path,
+                write_scope=["generated/"],
+                tasks=[
+                    _backlog_task(
+                        "TASK-001",
+                        write_scope=["generated/"],
+                    )
+                ],
+            )
+            _write_agent_pool_with_agent_roles(
+                agent_pool_path,
+                [
+                    ("agent-source", "repo_map_agent"),
+                    ("agent-replacement", "repo_map_agent"),
+                ],
+            )
+            scheduler = TwoPhaseFileScheduler(
+                agent_pool_path,
+                backlog_path,
+                output_dir,
+                clock=FixedClock(),
+                project_root=repo,
+                max_inflight=1,
+                max_attempts=1,
+                lease_timeout_seconds=900,
+                integrate_accepted_patch=True,
+                integration_verification_command=[
+                    sys.executable,
+                    "-c",
+                    "import pathlib; assert pathlib.Path('generated/replacement.json').is_file()",
+                ],
+                commit_verified_integration=True,
+            )
+            scheduler.dispatch_ready()
+            source = deepcopy(scheduler.state["inflight_attempts"][0])
+            scheduler.set_unavailable_agent_ids(["agent-source"])
+
+            migration_tick = scheduler.tick()
+            replacement = deepcopy(scheduler.state["inflight_attempts"][0])
+
+            self.assertEqual(migration_tick["collect"]["collected_count"], 1)
+            self.assertEqual(migration_tick["dispatch"]["dispatch_count"], 1)
+            self.assertEqual(replacement["agent_id"], "agent-replacement")
+            self.assertEqual(
+                replacement["migration_handoff"]["source_attempt_id"],
+                source["attempt_id"],
+            )
+
+            late_source_path = (
+                Path(source["worktree_path"])
+                / "generated"
+                / "late-source.json"
+            )
+            late_source_path.parent.mkdir(parents=True, exist_ok=True)
+            late_source_path.write_text(
+                json.dumps({"attempt_id": source["attempt_id"]}),
+                encoding="utf-8",
+            )
+            _append_runtime_result(
+                source["outbox_path"],
+                source["message_id"],
+                source["task_id"],
+                source["attempt_id"],
+                source["lease_id"],
+                "completed",
+                ["generated/late-source.json"],
+            )
+            replacement_path = (
+                Path(replacement["worktree_path"])
+                / "generated"
+                / "replacement.json"
+            )
+            replacement_path.parent.mkdir(parents=True, exist_ok=True)
+            replacement_path.write_text(
+                json.dumps({"attempt_id": replacement["attempt_id"]}),
+                encoding="utf-8",
+            )
+            _append_runtime_result(
+                replacement["outbox_path"],
+                replacement["message_id"],
+                replacement["task_id"],
+                replacement["attempt_id"],
+                replacement["lease_id"],
+                "completed",
+                ["generated/replacement.json"],
+            )
+
+            restarted = TwoPhaseFileScheduler(
+                agent_pool_path,
+                backlog_path,
+                output_dir,
+                clock=FixedClock(),
+                project_root=repo,
+                max_inflight=1,
+                max_attempts=1,
+                lease_timeout_seconds=900,
+                unavailable_agent_ids=["agent-source"],
+                integrate_accepted_patch=True,
+                integration_verification_command=[
+                    sys.executable,
+                    "-c",
+                    "import pathlib; assert pathlib.Path('generated/replacement.json').is_file()",
+                ],
+                commit_verified_integration=True,
+            )
+            collected = restarted.collect_ready_results()
+            result = collected["results"][0]
+            integration_worktree = Path(result["integration_worktree_path"])
+            events = [
+                json.loads(line)
+                for line in (output_dir / "events.jsonl").read_text(
+                    encoding="utf-8"
+                ).splitlines()
+            ]
+            collected_late_source_events = [
+                event
+                for event in events
+                if event["event_type"] == "runtime_output_received"
+                and event["payload"].get("attempt_id") == source["attempt_id"]
+                and event["payload"].get("output", {}).get("test") == "m18"
+            ]
+
+            self.assertEqual(collected["collected_count"], 1)
+            self.assertEqual(result["attempt_id"], replacement["attempt_id"])
+            self.assertEqual(result["integration_status"], "applied")
+            self.assertEqual(
+                result["integration_verification_status"],
+                "passed",
+            )
+            self.assertTrue(
+                (integration_worktree / "generated" / "replacement.json").is_file()
+            )
+            self.assertFalse(
+                (integration_worktree / "generated" / "late-source.json").exists()
+            )
+            self.assertTrue(Path(source["outbox_path"]).is_file())
+            self.assertIn(
+                source["message_id"],
+                Path(source["outbox_path"]).read_text(encoding="utf-8"),
+            )
+            self.assertEqual(collected_late_source_events, [])
+
+
     def test_two_phase_scheduler_integrates_l2_patch_with_visible_evidence_review(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
