@@ -267,9 +267,8 @@ is gated by batch verification and fast-forward merge.
 
 Goal: let the scheduler react to unhealthy workers without user intervention.
 
-Status: restart-budget, quarantine, new-dispatch avoidance, and explicit
-reassignment event lineage implemented. Remaining work is inflight migration
-policy.
+Status: implemented. Restart budgets, quarantine, new-dispatch avoidance,
+explicit reassignment lineage, and bounded inflight migration are available.
 
 Scope:
 
@@ -278,8 +277,9 @@ Scope:
 - reassign eligible tasks to another compatible role or backend;
 - preserve the original attempt lineage.
 
-Decision gate: define the maximum automatic retry and reassignment budget for a
-single task before escalation.
+Decision: permit one automatic inflight migration per logical task, independent
+of the ordinary model retry budget. A second quarantined attempt blocks with
+retained budget evidence instead of migrating again.
 
 ### M30: Runtime Observability
 

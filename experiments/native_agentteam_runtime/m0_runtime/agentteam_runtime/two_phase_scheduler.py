@@ -502,12 +502,24 @@ class TwoPhaseFileScheduler:
                         migration_agent_pool,
                         inflight,
                     )
-                    if compatible_agent is not None:
+                    if (
+                        compatible_agent is not None
+                        or self._inflight_migration_budget_exhausted(
+                            inflight["task_id"]
+                        )
+                    ):
                         migration_context = self._prepare_inflight_migration(
                             inflight,
-                            compatible_agent["agent_id"],
+                            (
+                                compatible_agent["agent_id"]
+                                if compatible_agent is not None
+                                else None
+                            ),
                         )
-                        compatible_agent["status"] = "reserved_for_migration"
+                        if compatible_agent is not None:
+                            compatible_agent["status"] = (
+                                "reserved_for_migration"
+                            )
                 if migration_context is not None:
                     result = self._quarantined_worker_runtime_result(
                         inflight,
@@ -3620,6 +3632,14 @@ class TwoPhaseFileScheduler:
         ):
             return None
         return deepcopy(handoff)
+
+    def _inflight_migration_budget_exhausted(self, task_id):
+        entry = self.state.get("inflight_migrations", {}).get(task_id)
+        if not isinstance(entry, dict):
+            return False
+        return int(entry.get("consumed_count", 0)) >= (
+            INFLIGHT_MIGRATION_BUDGET_PER_LOGICAL_TASK
+        )
 
     def _prepare_inflight_migration(
         self,

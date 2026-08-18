@@ -2328,6 +2328,28 @@ auditable without changing the execution policy.
 M29c still does not move already inflight attempts. It only records why a new
 attempt was dispatched to a replacement agent.
 
+## M29d Bounded Inflight Migration
+
+M29d closes an inflight attempt as an infrastructure failure when its assigned
+worker is explicitly quarantined, no matching outbox result is already present,
+and a compatible replacement worker exists. The task then returns to `ready`
+and normal dispatch creates a new attempt, lease, worktree, and runtime session.
+The replacement keeps the source attempt's ordinary retry ordinal and model
+route, so an infrastructure migration does not consume or escalate the model
+retry budget.
+
+The durable scheduler state records the source and replacement identities,
+quarantine reason, unavailable agents, migration budget, consumed count, and
+late source-result path. `task_reassigned` and `recovery_routed` carry the same
+lineage, and event replay projects it onto both attempts.
+
+The automatic migration budget is one per logical task. If the replacement is
+also quarantined, the scheduler blocks immediately with
+`migration_budget_exhausted`, even when no third compatible worker is available.
+An outbox result present before the migration decision always wins. A result
+published after source closure remains transport evidence but is never
+collected or integrated.
+
 ## M30a Runtime Observability Summary
 
 M30a adds a read-only CLI summary for an existing runtime output directory:
@@ -2558,7 +2580,9 @@ patch integration queue and replay snapshot. M28b adds batch worktree
 verification for queued patch sets. M28c adds verified batch fast-forward merge
 back to the source branch. M29a adds worker-pool restart budgets and quarantine.
 M29b routes new work away from quarantined worker agents. M29c records explicit
-reassignment event lineage for those conservative dispatches. M30a adds a
+reassignment event lineage for those conservative dispatches. M29d adds one
+bounded inflight migration with preserved attempt lineage and late-result
+isolation. M30a adds a
 read-only runtime observability summary CLI. M30b adds resource drilldown views.
 M30c adds current milestone and next decomposition visibility. M31a adds
 role-level Codex runtime profiles for scheduler core and resident worker pools.

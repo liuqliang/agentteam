@@ -2783,6 +2783,17 @@ def replay_event_records(events):
                 "unavailable_agent_ids": payload["unavailable_agent_ids"],
                 "selected_agent_id": payload["selected_agent_id"],
             }
+            migration = _migration_replay_fields(payload)
+            if migration:
+                attempt_state["migration"] = migration
+                source_attempt_id = migration.get("source_attempt_id")
+                if source_attempt_id:
+                    source_state = snapshot["attempts"].setdefault(
+                        source_attempt_id,
+                        {},
+                    )
+                    source_state.setdefault("task_id", task_id)
+                    source_state["migration"] = migration
         elif event["event_type"] == "lease_acquired":
             snapshot["leases"][lease_id] = {
                 "lease_status": "active",
@@ -2892,6 +2903,22 @@ def replay_event_records(events):
             snapshot["attempts"].setdefault(attempt_id, {})[
                 "retry_decision"
             ] = payload.get("retry_decision")
+        elif event["event_type"] == "recovery_routed":
+            attempt_state = snapshot["attempts"].setdefault(attempt_id, {})
+            attempt_state.setdefault("task_id", task_id)
+            attempt_state["recovery"] = {
+                key: payload.get(key)
+                for key in (
+                    "failure_category",
+                    "next_attempt_id",
+                    "recovery_action",
+                    "retry_decision_id",
+                )
+                if payload.get(key) is not None
+            }
+            migration = _migration_replay_fields(payload)
+            if migration:
+                attempt_state["migration"] = migration
         elif event["event_type"] == "manual_gate_required":
             question_id = payload["question_id"]
             snapshot["manual_gates"][question_id] = {
@@ -3135,6 +3162,34 @@ def replay_event_records(events):
                 snapshot["tasks"].setdefault(task_id, {})["blockers"] = payload["blockers"]
 
     return snapshot
+
+
+def _migration_replay_fields(payload):
+    if not payload.get("migration_id"):
+        return {}
+    fields = (
+        "migration_id",
+        "source_task_id",
+        "source_attempt_id",
+        "source_lease_id",
+        "source_agent_id",
+        "migration_reason",
+        "unavailable_agent_ids",
+        "compatible_agent_id",
+        "migration_budget",
+        "consumed_count",
+        "migration_allowed",
+        "another_migration_allowed",
+        "budget_exhausted",
+        "replacement_attempt_id",
+        "replacement_lease_id",
+        "replacement_agent_id",
+    )
+    return {
+        key: deepcopy(payload[key])
+        for key in fields
+        if key in payload
+    }
 
 
 def _integration_queue_snapshot_item(snapshot, task_id, attempt_id):

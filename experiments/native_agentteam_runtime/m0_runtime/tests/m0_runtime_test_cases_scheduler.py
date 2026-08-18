@@ -1290,6 +1290,27 @@ class SchedulerMixin:
                 reassignment["payload"]["reassignment_reason"],
                 "inflight_worker_quarantined",
             )
+            snapshot = replay_events(output_dir / "events.jsonl")
+            source_migration = snapshot["attempts"][source["attempt_id"]][
+                "migration"
+            ]
+            replacement_migration = snapshot["attempts"][
+                replacement["attempt_id"]
+            ]["migration"]
+            self.assertEqual(
+                source_migration["replacement_attempt_id"],
+                replacement["attempt_id"],
+            )
+            self.assertEqual(
+                replacement_migration["source_attempt_id"],
+                source["attempt_id"],
+            )
+            self.assertEqual(
+                snapshot["attempts"][source["attempt_id"]]["recovery"][
+                    "recovery_action"
+                ],
+                "migrate_inflight_attempt",
+            )
 
 
     def test_two_phase_scheduler_outbox_result_wins_over_quarantine_migration(self):
@@ -1389,7 +1410,6 @@ class SchedulerMixin:
                 [
                     ("agent-source", "repo_map_agent"),
                     ("agent-replacement", "repo_map_agent"),
-                    ("agent-spare", "repo_map_agent"),
                 ],
             )
             scheduler = TwoPhaseFileScheduler(
