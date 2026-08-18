@@ -811,6 +811,41 @@ class ValidationMixin:
                 str(raised.exception),
             )
 
+    def test_validate_taskpack_rejects_multiple_expected_artifact_producers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = tmp_path / "repo"
+            drafts = tmp_path / "drafts"
+            _init_repo(repo)
+            result = draft_taskpack_files(
+                project_root=repo,
+                goal="Implement two bounded repository changes.",
+                draft_root=drafts,
+                taskpack_id="duplicate-artifact-producers",
+                write_scope=["src/"],
+                role_routing=False,
+            )
+            taskpack_dir = Path(result["taskpack_dir"])
+            backlog_path = taskpack_dir / "backlog.json"
+            backlog = json.loads(backlog_path.read_text(encoding="utf-8"))
+            first_item = backlog["items"][0]
+            first_item["expected_output_artifacts"] = [
+                ".agentteam/generated/shared-handoff.json"
+            ]
+            second_item = copy.deepcopy(first_item)
+            second_item["task_id"] = "TASK-DUPLICATE-ARTIFACT-PRODUCER-002"
+            backlog["items"].append(second_item)
+            backlog_path.write_text(json.dumps(backlog), encoding="utf-8")
+
+            with self.assertRaises(TaskpackValidationError) as raised:
+                validate_taskpack(taskpack_dir)
+
+            self.assertIn(
+                "expected_output_artifacts must have one producer: "
+                ".agentteam/generated/shared-handoff.json",
+                str(raised.exception),
+            )
+
     def test_validate_taskpack_accepts_legacy_frozen_without_semantic_contract(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

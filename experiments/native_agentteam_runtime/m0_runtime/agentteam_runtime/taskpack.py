@@ -2375,6 +2375,7 @@ def validate_taskpack(taskpack_dir):
             errors.append("backlog must contain at least one task")
     seen_task_ids = set()
     dependency_graph = {}
+    expected_output_producers = {}
     has_optimization_code_item = False
     is_long_running_followup = (
         semantic_contract_enabled
@@ -2502,6 +2503,13 @@ def validate_taskpack(taskpack_dir):
             project_root,
             errors,
         )
+        expected_output_artifacts = item.get("expected_output_artifacts")
+        if isinstance(expected_output_artifacts, list):
+            for artifact_path in expected_output_artifacts:
+                if isinstance(artifact_path, str) and artifact_path:
+                    expected_output_producers.setdefault(artifact_path, []).append(
+                        task_id_label
+                    )
         write_scope = item.get("write_scope", [])
         benchmark_repository_scope = (
             taskpack.get("execution_mode")
@@ -2547,6 +2555,13 @@ def validate_taskpack(taskpack_dir):
                     errors.append(f"{task_id_label} must not depend on itself")
                 if task_id in dependency_graph:
                     dependency_graph[task_id].append(dependency)
+
+    for artifact_path, producers in expected_output_producers.items():
+        if len(producers) > 1:
+            errors.append(
+                "expected_output_artifacts must have one producer: "
+                f"{artifact_path} declared by {', '.join(producers)}"
+            )
 
     _validate_dependency_graph(dependency_graph, seen_task_ids, errors)
     review_mode = _taskpack_independent_review_mode(taskpack, errors)

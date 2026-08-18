@@ -1689,6 +1689,15 @@ def _author_prompt(
         "- each backlog item must include goal_alignment explaining how it advances taskpack.original_goal",
         "- each backlog item must include required_deliverables as a non-empty string array",
         (
+            "- expected_output_artifacts is only for explicit handoff or runtime artifact files "
+            "that a dependent task will consume; each artifact must have exactly one producer"
+        ),
+        (
+            "- never list ordinary source, test, or documentation files in "
+            "expected_output_artifacts; declare those files in write_scope and let the worker "
+            "report them through changed_files"
+        ),
+        (
             "- expected_output_artifacts contains repository-relative file paths only, with no "
             "natural-language acceptance clauses; put semantic obligations in required_deliverables "
             "or evidence policy"

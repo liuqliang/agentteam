@@ -479,6 +479,15 @@ class AuthoringMixin:
                 prompt,
             )
             self.assertIn(
+                "expected_output_artifacts is only for explicit handoff or runtime artifact files",
+                prompt,
+            )
+            self.assertIn(
+                "never list ordinary source, test, or documentation files",
+                prompt,
+            )
+            self.assertIn("each artifact must have exactly one producer", prompt)
+            self.assertIn(
                 "read_scope and write_scope must cover every implementation layer",
                 prompt,
             )
