@@ -1,6 +1,7 @@
 # Long-Cycle Independent Review Dogfood
 
-Status: operator-authorized for one bounded provider-backed dogfood run.
+Status: execution completed as a failed live dogfood; the candidate was
+operator-reviewed, repaired, and integrated provider-free.
 
 ## Decision
 
@@ -152,3 +153,21 @@ The dogfood succeeds only when:
 A taskpack-authoring failure, missing review dependency, invalid handoff, budget
 stop, or unresolved L3 decision is a valid result. It must not be papered over
 with an operator-authored success artifact.
+
+## Recorded Outcome
+
+The first round launched taskpack author, repo-map, and implementation roles.
+It stopped before reviewer dispatch because the author used directory paths as
+required output files and represented dependency ordering as a permanent
+review blocker. Settled usage was `8,752,776` tokens, so no second provider
+round was authorized.
+
+The worker candidate was reviewed in an isolated operator worktree. The core
+independent-review design was retained; role/taskpack canonicalization,
+directory-output rejection, and a read-only reviewer validation path were
+added before integration. Full provider-free discovery passed `1,280` tests
+with `7` skips. The live acceptance criterion requiring a retained reviewer
+recommendation remains unmet.
+
+The complete execution, repair, verification, and cost record is
+[`2026-08-18-long-cycle-independent-review-dogfood-result.md`](../reports/2026-08-18-long-cycle-independent-review-dogfood-result.md).

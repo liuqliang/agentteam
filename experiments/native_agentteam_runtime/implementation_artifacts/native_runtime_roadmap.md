@@ -1824,3 +1824,20 @@ token-ceiling claims remain open.
 5. measure accepted milestones, operator interventions, recovery success,
    repeated repository reads, total tokens, and wall time;
 6. turn only observed material gaps into subsequent runtime tasks.
+
+The first independent-review dogfood is complete as an informative failed live
+sample. It launched taskpack author, repo-map, and implementation roles, but the
+reviewer did not run because the authored taskpack used directory-valued output
+artifacts, a noncanonical reviewer role, and a permanent structural blocker.
+The retained candidate plus operator repair now provide canonical reviewer
+routing, strict lineage-bound recommendations, controller persistence,
+recommendation-constrained follow-up, and a separate read-only reviewer
+validation path. Full provider-free discovery passes `1,280` tests with `7`
+skips. Details and the `8,752,776`-token cost record are in
+[`2026-08-18-long-cycle-independent-review-dogfood-result.md`](reports/2026-08-18-long-cycle-independent-review-dogfood-result.md).
+
+Do not replay the same paid task solely to obtain a successful label. The next
+provider-backed long-cycle sample should exercise the repaired review stage on
+a new substantive task and retain the reviewer recommendation. The broader
+claim that compact worker context reliably lowers cost remains open because
+this cross-cutting implementation worker consumed `7,117,572` tokens.
