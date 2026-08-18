@@ -1470,12 +1470,14 @@ class TwoPhaseFileScheduler:
             and outcome["validation_status"] == "accepted"
         ):
             try:
+                review_result = self._process_independent_review(
+                    task,
+                    inflight,
+                    runtime_result,
+                )
+                result.update(review_result)
                 result.update(
-                    self._process_independent_review(
-                        task,
-                        inflight,
-                        runtime_result,
-                    )
+                    _independent_review_evidence_summary(task, review_result)
                 )
             except IndependentReviewError as exc:
                 outcome = {
@@ -3068,10 +3070,21 @@ class TwoPhaseFileScheduler:
                 raise IndependentReviewError(
                     "milestone reviewer requires an integrated project root"
                 )
-            review_context_binding = self._publish_milestone_review_context(
-                task,
-                dependency_results,
-            )
+            try:
+                review_context_binding = self._publish_milestone_review_context(
+                    task,
+                    dependency_results,
+                )
+            except IndependentReviewError:
+                raise
+            except (
+                OSError,
+                subprocess.SubprocessError,
+                ReviewContextError,
+            ) as exc:
+                raise IndependentReviewError(
+                    f"milestone review context construction failed: {exc}"
+                ) from exc
         return build_review_dispatch_contract(
             task,
             dependency_payload,
@@ -3222,7 +3235,43 @@ class TwoPhaseFileScheduler:
                 f"{scope} reviewer requires completed results for every "
                 "implementation dependency"
             )
+        if task.get("review_scope") == "milestone":
+            candidates = self._order_milestone_dependencies_at_head(candidates)
         return candidates
+
+    def _order_milestone_dependencies_at_head(self, dependency_results):
+        """Place the result bound to integration HEAD last.
+
+        Steps record dispatch slots, while parallel results can integrate in a
+        different order.  The last dependency controls reviewed_code_state and
+        therefore must follow Git lineage rather than step insertion order.
+        """
+        repository_value = self.state.get("integration_baseline", {}).get(
+            "integration_baseline_worktree_path"
+        ) or getattr(self, "project_root", None)
+        if repository_value is None:
+            return dependency_results
+        repository = Path(repository_value)
+        try:
+            actual_head = _git_output(repository, "rev-parse", "HEAD")
+        except (OSError, subprocess.SubprocessError):
+            return dependency_results
+        matching_indexes = [
+            index
+            for index, result in enumerate(dependency_results)
+            if _result_code_state_commit(result) == actual_head
+        ]
+        if not matching_indexes:
+            return dependency_results
+        final_index = matching_indexes[-1]
+        if final_index == len(dependency_results) - 1:
+            return dependency_results
+        final_result = dependency_results[final_index]
+        return [
+            result
+            for index, result in enumerate(dependency_results)
+            if index != final_index
+        ] + [final_result]
 
     def _latest_task_result(self, task_id):
         for step in reversed(self.state.get("steps", [])):
@@ -4142,10 +4191,26 @@ def _result_code_state_commit(result):
 
 
 def _milestone_base_commit(repository, dependency_results):
+    base_commits = []
+    for result in dependency_results:
+        base_commit = result.get("integration_base_sha")
+        if (
+            isinstance(base_commit, str)
+            and base_commit
+            and base_commit not in base_commits
+        ):
+            base_commits.append(base_commit)
+    if base_commits:
+        common_base = base_commits[0]
+        for base_commit in base_commits[1:]:
+            common_base = _git_output(
+                repository,
+                "merge-base",
+                common_base,
+                base_commit,
+            )
+        return common_base
     first = dependency_results[0]
-    base_commit = first.get("integration_base_sha")
-    if base_commit:
-        return base_commit
     first_commit = _result_code_state_commit(first)
     if not first_commit:
         raise IndependentReviewError(
@@ -5260,6 +5325,42 @@ def _runtime_evidence_summary(task, runtime_result):
         "evidence_review_reasons": (
             ["l2_evidence_incomplete"] if evidence_review_required else []
         ),
+    }
+
+
+def _independent_review_evidence_summary(task, review_result):
+    """Use the controller-retained review artifact as reviewer evidence."""
+    risk_target = task.get("risk_target") or "L1"
+    summary = normalize_evidence_summary(
+        {
+            "evidence_level": risk_target,
+            "evidence_status": "complete",
+            "trace_carrier": [
+                {
+                    "kind": "independent_semantic_review",
+                    "path": review_result["independent_review_artifact_path"],
+                    "sha256": review_result[
+                        "independent_review_artifact_sha256"
+                    ],
+                    "summary": (
+                        "Controller validated and retained the independent "
+                        "semantic-review decision."
+                    ),
+                }
+            ],
+            "missing_evidence": [],
+        },
+        default_level=risk_target,
+    )
+    return {
+        "evidence_summary": summary,
+        "evidence_level": summary["evidence_level"],
+        "evidence_status": summary["evidence_status"],
+        "trace_carrier": summary["trace_carrier"],
+        "missing_evidence": summary["missing_evidence"],
+        "integration_requires_complete_evidence": risk_target == "L3",
+        "evidence_review_required": False,
+        "evidence_review_reasons": [],
     }
 
 

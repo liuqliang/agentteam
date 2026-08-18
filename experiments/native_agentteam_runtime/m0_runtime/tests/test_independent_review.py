@@ -380,6 +380,7 @@ class IndependentReviewTests(unittest.TestCase):
                 "review_scope": "milestone",
                 "required_deliverables": ["independent_semantic_review"],
                 "required_role": "reviewer",
+                "risk_target": "L2",
                 "depends_on": ["TASK-IMPLEMENT-A", "TASK-IMPLEMENT-B"],
                 "backlog_status": "ready",
                 "blockers": [],
@@ -418,17 +419,20 @@ class IndependentReviewTests(unittest.TestCase):
             }
             scheduler.state["steps"].extend(
                 [
-                    {
-                        "step_id": "STEP-0001-TASK-IMPLEMENT-A",
-                        "task_id": "TASK-IMPLEMENT-A",
-                        "step_status": "completed",
-                        "result": first,
-                    },
+                    # Parallel workers can finish and be recorded in a different
+                    # order from the integration lineage.  The controller must
+                    # bind review to Git HEAD, not to step insertion order.
                     {
                         "step_id": "STEP-0002-TASK-IMPLEMENT-B",
                         "task_id": "TASK-IMPLEMENT-B",
                         "step_status": "completed",
                         "result": second,
+                    },
+                    {
+                        "step_id": "STEP-0001-TASK-IMPLEMENT-A",
+                        "task_id": "TASK-IMPLEMENT-A",
+                        "step_status": "completed",
+                        "result": first,
                     },
                 ]
             )
@@ -475,6 +479,14 @@ class IndependentReviewTests(unittest.TestCase):
             result = scheduler.collect_ready_results()["results"][0]
 
             self.assertEqual(result["validation_status"], "accepted")
+            self.assertEqual(result["evidence_level"], "L2")
+            self.assertEqual(result["evidence_status"], "complete")
+            self.assertEqual(result["missing_evidence"], [])
+            self.assertFalse(result["evidence_review_required"])
+            self.assertEqual(
+                result["trace_carrier"][0]["kind"],
+                "independent_semantic_review",
+            )
             self.assertEqual(
                 result["independent_review"]["reviewed_attempt_ids"],
                 [first["attempt_id"], second["attempt_id"]],
