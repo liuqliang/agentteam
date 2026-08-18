@@ -208,6 +208,16 @@ is omitted, and then reuses the existing `submit` implementation.
 runtime for live work. Use `--runtime fake` or `--runtime codex` to make that
 choice explicit.
 
+New taskpacks use milestone-level independent review. L0/L1 workers perform
+their own focused checks and the Controller independently executes declared
+verification; they do not receive a separate model review by default. A
+substantial L2 milestone may add one reviewer that waits for every pre-review
+implementation/repair task and evaluates the final integrated code state. L3
+work remains gated by semantic architecture authority before implementation.
+Set `policy.independent_review_mode` to `task` only when the operator explicitly
+requests review of one small task. Historical taskpacks without the field keep
+their original task-level semantics.
+
 The lower-level module CLI remains available for development and debugging:
 
 ```bash

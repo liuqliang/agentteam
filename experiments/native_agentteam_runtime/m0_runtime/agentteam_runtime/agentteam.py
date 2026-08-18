@@ -13268,6 +13268,31 @@ def _status_latest_independent_review(state):
         if not isinstance(review, dict):
             continue
         recommendation = review.get("recommendation")
+        reviewed_task_ids = review.get("reviewed_task_ids")
+        reviewed_attempt_ids = review.get("reviewed_attempt_ids")
+        if (
+            review.get("review_scope") == "milestone"
+            and recommendation in {"accept", "repair", "replan", "escalate_l3"}
+            and isinstance(reviewed_task_ids, list)
+            and reviewed_task_ids
+            and all(isinstance(item, str) and item for item in reviewed_task_ids)
+            and isinstance(reviewed_attempt_ids, list)
+            and len(reviewed_attempt_ids) == len(reviewed_task_ids)
+            and all(isinstance(item, str) and item for item in reviewed_attempt_ids)
+        ):
+            decision_id = result.get("independent_review_decision_id")
+            return {
+                "recommendation": recommendation,
+                "review_scope": "milestone",
+                "reviewed_milestone_id": review.get("task_or_milestone"),
+                "reviewed_task_ids": reviewed_task_ids,
+                "reviewed_attempt_ids": reviewed_attempt_ids,
+                "decision_id": (
+                    decision_id
+                    if isinstance(decision_id, str) and decision_id
+                    else None
+                ),
+            }
         reviewed_task_id = review.get("reviewed_task_id")
         reviewed_attempt_id = review.get("reviewed_attempt_id")
         if (
@@ -13291,6 +13316,14 @@ def _status_latest_independent_review(state):
 def _status_independent_review_lines(review):
     if not isinstance(review, dict):
         return []
+    if review.get("review_scope") == "milestone":
+        return [
+            "independent_review: "
+            f"recommendation={review['recommendation']} "
+            f"reviewed_milestone={review.get('reviewed_milestone_id') or 'unknown'} "
+            f"reviewed_tasks={len(review.get('reviewed_task_ids') or [])} "
+            f"decision_id={review.get('decision_id') or 'unknown'}"
+        ]
     return [
         "independent_review: "
         f"recommendation={review['recommendation']} "

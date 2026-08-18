@@ -2446,6 +2446,18 @@ class TwoPhaseFileScheduler:
             return []
         if isinstance(result.get("independent_review"), dict):
             review = result["independent_review"]
+            review_lineage = (
+                {
+                    "reviewed_task_ids": review["reviewed_task_ids"],
+                    "reviewed_attempt_ids": review["reviewed_attempt_ids"],
+                    "reviewed_milestone_id": review["task_or_milestone"],
+                }
+                if review.get("review_scope") == "milestone"
+                else {
+                    "reviewed_task_id": review["reviewed_task_id"],
+                    "reviewed_attempt_id": review["reviewed_attempt_id"],
+                }
+            )
             result["integration_status"] = "not_applicable"
             result["integration_block_reason"] = (
                 "semantic_architecture_authority_required"
@@ -2463,8 +2475,7 @@ class TwoPhaseFileScheduler:
                         "task_id": inflight["task_id"],
                         "attempt_id": inflight["attempt_id"],
                         "lease_id": inflight["lease_id"],
-                        "reviewed_task_id": review["reviewed_task_id"],
-                        "reviewed_attempt_id": review["reviewed_attempt_id"],
+                        **review_lineage,
                         "checkpoint_kind": "independent_review_decision",
                         "recommendation": review["recommendation"],
                         "independent_review_decision_id": result.get(
@@ -3016,26 +3027,49 @@ class TwoPhaseFileScheduler:
     def _review_dispatch_contract(self, task):
         if not is_independent_reviewer_task(task):
             return None
-        dependency_result = self._review_dependency_result(task)
-        return build_review_dispatch_contract(task, dependency_result)
+        dependency_results = self._review_dependency_results(task)
+        dependency_payload = (
+            dependency_results
+            if task.get("review_scope") == "milestone"
+            else dependency_results[0]
+        )
+        return build_review_dispatch_contract(task, dependency_payload)
 
     def _review_dependency_result(self, task):
-        candidates = []
-        for dependency_id in task.get("depends_on", []):
-            dependency_task = self._task_by_id(dependency_id)
-            if dependency_task.get("required_role") not in {
-                "implementation_worker",
-                "repair_worker",
-            }:
-                continue
-            result = self._latest_task_result(dependency_id)
-            if result is not None:
-                candidates.append(result)
+        candidates = self._review_dependency_results(task)
         if len(candidates) != 1:
             raise IndependentReviewError(
                 "reviewer task requires exactly one completed implementation dependency"
             )
         return candidates[0]
+
+    def _review_dependency_results(self, task):
+        dependency_ids = {
+            dependency_id
+            for dependency_id in task.get("depends_on", [])
+            if self._task_by_id(dependency_id).get("required_role")
+            in {"implementation_worker", "repair_worker"}
+        }
+        latest = {}
+        for index, step in enumerate(self.state.get("steps", [])):
+            result = step.get("result")
+            if not isinstance(result, dict):
+                continue
+            task_id = result.get("task_id")
+            if task_id in dependency_ids:
+                latest[task_id] = (index, result)
+        candidates = [
+            result
+            for _, result in sorted(latest.values(), key=lambda item: item[0])
+        ]
+        expected = len(dependency_ids)
+        if not candidates or len(candidates) != expected:
+            scope = task.get("review_scope") or "task"
+            raise IndependentReviewError(
+                f"{scope} reviewer requires completed results for every "
+                "implementation dependency"
+            )
+        return candidates
 
     def _latest_task_result(self, task_id):
         for step in reversed(self.state.get("steps", [])):
@@ -3045,22 +3079,30 @@ class TwoPhaseFileScheduler:
         return None
 
     def _process_independent_review(self, task, inflight, runtime_result):
-        dependency_result = self._review_dependency_result(task)
-        contract = build_review_dispatch_contract(task, dependency_result)
+        dependency_results = self._review_dependency_results(task)
+        dependency_payload = (
+            dependency_results
+            if task.get("review_scope") == "milestone"
+            else dependency_results[0]
+        )
+        contract = build_review_dispatch_contract(task, dependency_payload)
         review = validate_independent_review(
             runtime_result.get("output", {}).get("independent_review"),
             dispatch_contract=contract,
             reviewer_agent_id=inflight["agent_id"],
             reviewer_role=task["required_role"],
-            implementation_agent_id=dependency_result.get("agent_id"),
+            implementation_agent_ids=[
+                result.get("agent_id") for result in dependency_results
+            ],
         )
+        latest_dependency_result = dependency_results[-1]
         published = publish_independent_review(
             self.decision_binding,
             self.output_dir,
             review,
             review_task_id=task["task_id"],
             review_attempt_id=inflight["attempt_id"],
-            reviewed_parent_decision_id=dependency_result.get(
+            reviewed_parent_decision_id=latest_dependency_result.get(
                 "acceptance_decision_id"
             ),
             created_at=self.clock.now(),

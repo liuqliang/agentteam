@@ -517,6 +517,10 @@ class AuthoringMixin:
             self.assertIn("risk_target L2", prompt)
             self.assertIn("risk_target L3", prompt)
             self.assertIn("missing or unclear risk_target as L2", prompt)
+            self.assertIn("policy.independent_review_mode", prompt)
+            self.assertIn("L0/L1-only milestone", prompt)
+            self.assertIn("review_scope milestone", prompt)
+            self.assertIn("every pre-review implementation_worker", prompt)
 
 
     def test_codex_taskpack_author_prompt_requires_broad_framework_quality_gate(self):

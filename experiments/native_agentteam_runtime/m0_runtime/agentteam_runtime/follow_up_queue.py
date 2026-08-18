@@ -180,7 +180,12 @@ def _apply_independent_review_queue_policy(
     metadata = {"independent_review_recommendation": recommendation}
     if recommendation == "accept":
         return items, metadata
-    reviewed_task = review.get("reviewed_task_id") or "reviewed implementation"
+    milestone_review = review.get("review_scope") == "milestone"
+    reviewed_task = (
+        review.get("task_or_milestone")
+        if milestone_review
+        else review.get("reviewed_task_id")
+    ) or "reviewed implementation"
     unresolved = _text_items(review.get("unresolved_items"))
     detail = unresolved[0] if unresolved else review.get("rationale")
     detail = _bounded_text(detail, max(80, text_limit // 2)) if detail else None
@@ -203,20 +208,29 @@ def _apply_independent_review_queue_policy(
         return [], metadata
     if detail:
         objective = f"{objective}: {detail}"
-    return [
-        {
-            "objective": _bounded_text(objective, text_limit),
-            "source": "report.independent_review",
-            "source_taskpack_id": source_taskpack_id,
-            "source_report_path": source_report_path,
-            "required_role": required_role,
-            "reviewed_task_id": review.get("reviewed_task_id"),
-            "reviewed_attempt_id": review.get("reviewed_attempt_id"),
-            "recommendation": recommendation,
-            "readiness": readiness,
-            "blockers": blockers[:3],
-        }
-    ], metadata
+    item = {
+        "objective": _bounded_text(objective, text_limit),
+        "source": "report.independent_review",
+        "source_taskpack_id": source_taskpack_id,
+        "source_report_path": source_report_path,
+        "required_role": required_role,
+        "reviewed_task_id": review.get("reviewed_task_id"),
+        "reviewed_attempt_id": review.get("reviewed_attempt_id"),
+        "recommendation": recommendation,
+        "readiness": readiness,
+        "blockers": blockers[:3],
+    }
+    if milestone_review:
+        item.update(
+            {
+                "reviewed_task_ids": review.get("reviewed_task_ids"),
+                "reviewed_attempt_ids": review.get("reviewed_attempt_ids"),
+                "reviewed_milestone_id": review.get("task_or_milestone"),
+            }
+        )
+        item.pop("reviewed_task_id")
+        item.pop("reviewed_attempt_id")
+    return [item], metadata
 
 
 def _queue_items_from_projected_pursue_recap(

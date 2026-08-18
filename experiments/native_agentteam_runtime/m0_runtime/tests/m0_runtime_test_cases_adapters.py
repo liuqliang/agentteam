@@ -932,6 +932,49 @@ class AdaptersMixin:
         )
 
 
+    def test_codex_runtime_adapter_uses_dedicated_reviewer_prompt(self):
+        message = {
+            "message_id": "MSG-REVIEW",
+            "from_agent": "agent-scheduler",
+            "to_agent": "agent-reviewer",
+            "message_type": "dispatch_task",
+            "correlation_id": "TASK-REVIEW:ATTEMPT-001",
+            "created_at": "2026-08-18T00:00:00Z",
+            "lease_expires_at": "2026-08-18T00:15:00Z",
+            "payload": {
+                "task_id": "TASK-REVIEW",
+                "attempt_id": "ATTEMPT-001",
+                "lease_id": "LEASE-001",
+                "objective": "Review one integrated milestone.",
+                "read_scope": ["src/"],
+                "write_scope": [".agentteam/generated/"],
+                "agent_role": "reviewer",
+                "repo_context_path": "reviewer-view.json",
+                "independent_review_contract": {
+                    "schema_version": "independent_semantic_review.v2",
+                    "required_fields": ["schema_version", "recommendation"],
+                    "recommendation_values": [
+                        "accept",
+                        "repair",
+                        "replan",
+                        "escalate_l3",
+                    ],
+                },
+            },
+        }
+
+        prompt = CodexRuntimeAdapter(command=["codex", "exec"])._build_prompt(message)
+
+        self.assertIn("AgentTeam independent semantic reviewer", prompt)
+        self.assertIn("Do not repeat deterministic verification", prompt)
+        self.assertIn("Expand repository exploration only when needed", prompt)
+        self.assertIn("Optional reviewer repo-context locator", prompt)
+        self.assertIn("Do not read this package by default", prompt)
+        self.assertNotIn("Read repo_context_path before selecting implementation files", prompt)
+        self.assertNotIn("verification_additions", prompt)
+        self.assertNotIn("operator_summary", prompt)
+
+
     def test_codex_runtime_adapter_includes_evidence_policy_contract(self):
         message = {
             "message_id": "MSG-0001",

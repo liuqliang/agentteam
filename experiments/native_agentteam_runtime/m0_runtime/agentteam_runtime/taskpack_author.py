@@ -23,6 +23,7 @@ from .repo_grounding import build_repo_grounding
 from .repo_map import build_repository_map
 from .taskpack import (
     BROAD_FRAMEWORK_REQUIRED_DELIVERABLES,
+    DEFAULT_INDEPENDENT_REVIEW_MODE,
     DEFAULT_WORKER_ROLE,
     OPTIMIZATION_CODE_WORK_TYPES,
     REPO_MAP_HANDOFF_PATH,
@@ -1645,20 +1646,28 @@ def _author_prompt(
         f"- taskpack.original_goal: {goal}",
         "- taskpack.goal_kind: one of implementation, optimization, audit",
         "- taskpack.runtime.default_backend: codex",
+        (
+            "- taskpack.policy.independent_review_mode: milestone by default; use task only "
+            "when the operator explicitly requests independent review of one small task"
+        ),
         "- taskpack.files maps agent_pool, backlog, and verification to the JSON filenames above",
         "- agent_pool contains at least one idle agent with role implementation_worker",
         "- backlog.items contains at least one ready item with required_role implementation_worker",
         (
-            "- when the goal requires independent semantic review, declare a distinct idle agent with "
-            "the exact role reviewer and a ready reviewer task with work_type semantic_review, "
-            "blockers=[], and exactly one direct implementation_worker dependency; the runtime supplies "
-            "the lineage-bound output contract"
+            "- do not create an independent reviewer for an L0/L1-only milestone in milestone mode; "
+            "the worker self-verifies and the controller independently runs declared verification"
         ),
         (
-            "- reviewer tasks emit output.independent_review with accept, repair, replan, or "
+            "- for a substantial L2 milestone that needs independent semantic review, declare exactly "
+            "one ready reviewer task with review_scope milestone, work_type semantic_review, blockers=[], "
+            "and direct depends_on entries for every pre-review implementation_worker or repair_worker "
+            "task in that same milestone"
+        ),
+        (
+            "- milestone reviewer tasks emit output.independent_review with accept, repair, replan, or "
             "escalate_l3 and expected_output_artifacts=[]; they do not modify or approve their own "
-            "implementation, the controller persists the review, and passing tests remain controller "
-            "evidence rather than semantic acceptance"
+            "implementation, the controller persists the aggregate review, and passing tests remain "
+            "controller evidence rather than semantic acceptance"
         ),
         (
             "- risk_target routing is mechanical: treat missing or unclear risk_target as L2; "
@@ -2144,7 +2153,12 @@ def _ensure_repo_map_agent(agent_pool):
         role_runtime_profiles[REPO_MAP_ROLE] = {"adapter": "codex"}
 
 
-def _canonicalize_independent_review_routing(agent_pool, backlog):
+def _canonicalize_independent_review_routing(
+    agent_pool,
+    backlog,
+    *,
+    review_mode="task",
+):
     if not isinstance(agent_pool, dict) or not isinstance(backlog, dict):
         return
     items = backlog.get("items")
@@ -2156,6 +2170,10 @@ def _canonicalize_independent_review_routing(agent_pool, backlog):
 
     for item in review_items:
         item["required_role"] = CANONICAL_REVIEWER_ROLE
+        if review_mode == "milestone":
+            item["review_scope"] = "milestone"
+        elif item.get("review_scope") == "milestone":
+            item["review_scope"] = "task"
         if item.get("work_type") not in REVIEW_WORK_TYPES:
             item["work_type"] = "semantic_review"
         blockers = item.get("blockers")
@@ -2346,6 +2364,14 @@ def _canonicalize_codex_taskpack_files(taskpack_dir):
         else:
             goal_kind = declared_goal_kind or classified_goal_kind
         taskpack["goal_kind"] = goal_kind
+        policy = taskpack.get("policy")
+        if not isinstance(policy, dict):
+            policy = {}
+        policy.setdefault(
+            "independent_review_mode",
+            DEFAULT_INDEPENDENT_REVIEW_MODE,
+        )
+        taskpack["policy"] = policy
         agentteam_target = _is_agentteam_target_project(taskpack.get("project_root"))
         if agentteam_target:
             _apply_agentteam_target_taskpack_policy(taskpack)
@@ -2432,7 +2458,15 @@ def _canonicalize_codex_taskpack_files(taskpack_dir):
             backlog,
             taskpack_data.get("project_root"),
         )
-        _canonicalize_independent_review_routing(agent_pool, backlog)
+        _canonicalize_independent_review_routing(
+            agent_pool,
+            backlog,
+            review_mode=(
+                taskpack_data.get("policy", {}).get("independent_review_mode")
+                if isinstance(taskpack_data.get("policy"), dict)
+                else DEFAULT_INDEPENDENT_REVIEW_MODE
+            ),
+        )
         if isinstance(agent_pool, dict):
             _write_json(agent_pool_path, agent_pool)
         _write_json(backlog_path, backlog)

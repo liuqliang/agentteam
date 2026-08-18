@@ -734,10 +734,19 @@ def render_run_completion_report(report):
             _extend_bullets(lines, "Missing evidence", task.get("missing_evidence"))
         independent_review = task.get("independent_review")
         if isinstance(independent_review, dict):
+            milestone_review = independent_review.get("review_scope") == "milestone"
+            reviewed_subject = (
+                independent_review.get("task_or_milestone")
+                if milestone_review
+                else independent_review.get("reviewed_attempt_id")
+            )
+            reviewed_label = (
+                "reviewed_milestone" if milestone_review else "reviewed_attempt"
+            )
             lines.append(
                 "- 独立语义评审: "
                 f"recommendation={independent_review.get('recommendation') or 'unknown'}, "
-                f"reviewed_attempt={independent_review.get('reviewed_attempt_id') or 'unknown'}"
+                f"{reviewed_label}={reviewed_subject or 'unknown'}"
             )
             _extend_bullets(
                 lines,

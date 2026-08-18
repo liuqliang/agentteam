@@ -758,6 +758,11 @@ class CodexRuntimeAdapter:
     def _build_prompt(self, message):
         if message["payload"].get("task_kind") == "decompose_backlog":
             return self._build_planner_prompt(message)
+        if isinstance(
+            message["payload"].get("independent_review_contract"),
+            dict,
+        ):
+            return self._build_independent_reviewer_prompt(message)
         return "\n".join(
             [
                 "You are an AgentTeam runtime worker.",
@@ -787,6 +792,37 @@ class CodexRuntimeAdapter:
                 "Use result_status blocked only when operator guidance is required before continuing.",
                 "For blocked results, include output.manual_gate with question, optional options, and optional reason.",
                 "If execution needs a sandbox or capability approval, use result_status blocked with output.permission_request.",
+                "Mailbox message:",
+                json.dumps(message, sort_keys=True),
+            ]
+        )
+
+    def _build_independent_reviewer_prompt(self, message):
+        return "\n".join(
+            [
+                "You are an AgentTeam independent semantic reviewer.",
+                "Review the controller-bound integrated code state; do not modify repository files.",
+                *self._role_prompt_contract_lines(message),
+                *self._role_context_package_lines(message),
+                *self._reviewer_repo_context_package_lines(message),
+                *self._independent_review_contract_lines(message),
+                (
+                    "Start from the controller-owned contract, exact diff, changed files, and "
+                    "retained verification evidence. Do not repeat deterministic verification "
+                    "that the controller already reports as passed unless the evidence is "
+                    "missing, contradictory, or materially insufficient for semantic review."
+                ),
+                (
+                    "Expand repository exploration only when needed to resolve a concrete "
+                    "semantic uncertainty, public-contract risk, or cross-file interaction."
+                ),
+                "Return exactly one JSON object as the final response.",
+                "The JSON object must have this shape:",
+                (
+                    '{"result_status":"completed|blocked|failed|cancelled",'
+                    '"changed_files":[],"output":{"independent_review":{}}}'
+                ),
+                "A completed review must keep changed_files empty.",
                 "Mailbox message:",
                 json.dumps(message, sort_keys=True),
             ]
@@ -923,6 +959,19 @@ class CodexRuntimeAdapter:
                 ]
             )
         return lines
+
+    def _reviewer_repo_context_package_lines(self, message):
+        repo_context_path = message["payload"].get("repo_context_path")
+        if not repo_context_path:
+            return []
+        return [
+            "Optional reviewer repo-context locator:",
+            str(repo_context_path),
+            (
+                "Do not read this package by default. Use it only when the review contract, "
+                "exact diff, and controller evidence leave a concrete semantic uncertainty."
+            ),
+        ]
 
     def _verification_ownership_lines(self, message):
         ownership = message["payload"].get("verification_ownership")

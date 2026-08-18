@@ -62,15 +62,28 @@ def _decision(decision_id="DEC-implementation"):
     }
 
 
-def _implementation_result():
+def _implementation_result(
+    task_id="TASK-IMPLEMENT",
+    *,
+    agent_id="agent-implementation",
+    commit_character="a",
+):
     return {
-        "task_id": "TASK-IMPLEMENT",
+        "task_id": task_id,
         "milestone_id": "M0",
-        "attempt_id": "TASK-IMPLEMENT-ATTEMPT-001",
-        "agent_id": "agent-implementation",
-        "acceptance_decision_id": "DEC-implementation",
-        "integration_code_state_commit_sha": "a" * 40,
-        "integration_code_state_artifact_id": "ART-code-implementation",
+        "attempt_id": f"{task_id}-ATTEMPT-001",
+        "agent_id": agent_id,
+        "acceptance_decision_id": (
+            "DEC-implementation"
+            if task_id == "TASK-IMPLEMENT"
+            else f"DEC-{task_id.lower()}"
+        ),
+        "integration_code_state_commit_sha": commit_character * 40,
+        "integration_code_state_artifact_id": (
+            "ART-code-implementation"
+            if task_id == "TASK-IMPLEMENT"
+            else f"ART-code-{task_id.lower()}"
+        ),
         "git_object_format": "sha1",
         "integration_verification_status": "passed",
         "integration_verification_exit_code": 0,
@@ -89,14 +102,11 @@ def _review_task():
 
 
 def _review(contract, recommendation="accept"):
-    return {
-        "schema_version": "independent_semantic_review.v1",
+    review = {
+        "schema_version": contract["schema_version"],
         "recommendation": recommendation,
-        "reviewed_task_id": contract["reviewed_task_id"],
-        "reviewed_attempt_id": contract["reviewed_attempt_id"],
         "task_or_milestone": contract["task_or_milestone"],
         "reviewed_code_state": contract["reviewed_code_state"],
-        "controller_verification": contract["controller_verification"],
         "evidence_references": ["controller:verification", "git:diff"],
         "rationale": "实现符合任务意图，证据与代码状态一致。",
         "unresolved_items": (
@@ -104,6 +114,24 @@ def _review(contract, recommendation="accept"):
         ),
         "reviewer": {"agent_id": "agent-reviewer", "role": "reviewer"},
     }
+    if contract["schema_version"] == "independent_semantic_review.v2":
+        review.update(
+            {
+                "review_scope": "milestone",
+                "reviewed_task_ids": contract["reviewed_task_ids"],
+                "reviewed_attempt_ids": contract["reviewed_attempt_ids"],
+                "controller_verifications": contract["controller_verifications"],
+            }
+        )
+    else:
+        review.update(
+            {
+                "reviewed_task_id": contract["reviewed_task_id"],
+                "reviewed_attempt_id": contract["reviewed_attempt_id"],
+                "controller_verification": contract["controller_verification"],
+            }
+        )
+    return review
 
 
 def _init_repo(path):
@@ -236,6 +264,141 @@ class IndependentReviewTests(unittest.TestCase):
             }
             self.assertEqual(tasks["TASK-REVIEW"]["backlog_status"], "done")
 
+    def test_scheduler_reviews_all_milestone_dependencies_at_final_integration_head(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            agent_pool_path = root / "agent_pool.json"
+            backlog_path = root / "backlog.json"
+            output_dir = root / "run"
+            agent_pool_path.write_text(
+                json.dumps(
+                    {
+                        "scheduler_agent_id": "agent-scheduler",
+                        "agents": [
+                            {
+                                "agent_id": "agent-reviewer",
+                                "role": "reviewer",
+                                "status": "idle",
+                                "inbox_path": "mailboxes/agent-reviewer/inbox.jsonl",
+                                "outbox_path": "mailboxes/agent-reviewer/outbox.jsonl",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            implementation_tasks = [
+                {
+                    "task_id": task_id,
+                    "milestone_id": "M0",
+                    "required_role": "implementation_worker",
+                    "backlog_status": "done",
+                    "depends_on": [],
+                    "blockers": [],
+                    "read_scope": ["."],
+                    "write_scope": ["src/"],
+                }
+                for task_id in ("TASK-IMPLEMENT-A", "TASK-IMPLEMENT-B")
+            ]
+            review_task = {
+                "task_id": "TASK-REVIEW-M0",
+                "milestone_id": "M0",
+                "objective": "Review the integrated milestone once.",
+                "work_type": "semantic_review",
+                "review_scope": "milestone",
+                "required_deliverables": ["independent_semantic_review"],
+                "required_role": "reviewer",
+                "depends_on": ["TASK-IMPLEMENT-A", "TASK-IMPLEMENT-B"],
+                "backlog_status": "ready",
+                "blockers": [],
+                "read_scope": ["."],
+                "write_scope": [".agentteam/generated/"],
+                "expected_output_artifacts": [],
+            }
+            backlog_path.write_text(
+                json.dumps({"items": [*implementation_tasks, review_task]}),
+                encoding="utf-8",
+            )
+            scheduler = TwoPhaseFileScheduler(
+                agent_pool_path,
+                backlog_path,
+                output_dir,
+                clock=FixedClock(),
+                max_inflight=1,
+                max_attempts=1,
+            )
+            first = _implementation_result(
+                "TASK-IMPLEMENT-A",
+                agent_id="agent-implementation-a",
+                commit_character="a",
+            )
+            second = _implementation_result(
+                "TASK-IMPLEMENT-B",
+                agent_id="agent-implementation-b",
+                commit_character="b",
+            )
+            scheduler.state["steps"].extend(
+                [
+                    {
+                        "step_id": "STEP-0001-TASK-IMPLEMENT-A",
+                        "task_id": "TASK-IMPLEMENT-A",
+                        "step_status": "completed",
+                        "result": first,
+                    },
+                    {
+                        "step_id": "STEP-0002-TASK-IMPLEMENT-B",
+                        "task_id": "TASK-IMPLEMENT-B",
+                        "step_status": "completed",
+                        "result": second,
+                    },
+                ]
+            )
+
+            dispatch = scheduler.dispatch_ready()
+
+            self.assertEqual(dispatch["dispatched_task_ids"], ["TASK-REVIEW-M0"])
+            contract = scheduler._review_dispatch_contract(review_task)
+            self.assertEqual(contract["schema_version"], "independent_semantic_review.v2")
+            self.assertEqual(
+                contract["reviewed_task_ids"],
+                ["TASK-IMPLEMENT-A", "TASK-IMPLEMENT-B"],
+            )
+            self.assertEqual(contract["reviewed_code_state"]["commit_sha"], "b" * 40)
+
+            inflight = scheduler.state["inflight_attempts"][0]
+            runtime_result = {
+                "message_id": f"RESULT-{inflight['message_id']}",
+                "from_agent": "agent-reviewer",
+                "to_agent": "agent-scheduler",
+                "message_type": "runtime_result",
+                "correlation_id": inflight["correlation_id"],
+                "created_at": "2026-08-18T03:00:00Z",
+                "payload": {
+                    "source_message_id": inflight["message_id"],
+                    "task_id": inflight["task_id"],
+                    "attempt_id": inflight["attempt_id"],
+                    "lease_id": inflight["lease_id"],
+                    "result_status": "completed",
+                    "changed_files": [],
+                    "output": {"independent_review": _review(contract)},
+                },
+            }
+            outbox_path = Path(inflight["outbox_path"])
+            outbox_path.parent.mkdir(parents=True, exist_ok=True)
+            outbox_path.write_text(
+                json.dumps(runtime_result, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+
+            result = scheduler.collect_ready_results()["results"][0]
+
+            self.assertEqual(result["validation_status"], "accepted")
+            self.assertEqual(
+                result["independent_review"]["reviewed_attempt_ids"],
+                [first["attempt_id"], second["attempt_id"]],
+            )
+            self.assertEqual(result["independent_review_persistence"], "run_artifact")
+
     def test_review_runtime_envelope_is_read_only_and_not_implementation_shaped(self):
         matched = {
             "diff_status": "matched",
@@ -281,6 +444,7 @@ class IndependentReviewTests(unittest.TestCase):
             )
             taskpack_dir = Path(result["taskpack_dir"])
             loaded = load_taskpack(taskpack_dir)
+            loaded["taskpack"]["policy"]["independent_review_mode"] = "task"
             implementation = loaded["backlog"]["items"][0]
             implementation["expected_output_artifacts"] = ["src"]
             reviewer = copy.deepcopy(implementation)
@@ -317,6 +481,7 @@ class IndependentReviewTests(unittest.TestCase):
                 "adapter": "codex"
             }
             for name, value in (
+                ("taskpack.yaml", loaded["taskpack"]),
                 ("agent_pool.json", loaded["agent_pool"]),
                 ("backlog.json", loaded["backlog"]),
             ):
@@ -355,6 +520,96 @@ class IndependentReviewTests(unittest.TestCase):
                 "semantic_reviewer",
                 canonical["agent_pool"]["role_runtime_profiles"],
             )
+            self.assertEqual(validate_taskpack(taskpack_dir)["status"], "accepted")
+
+    def test_new_taskpacks_default_to_milestone_review_without_small_task_reviewer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            drafts = root / "drafts"
+            _init_repo(repo)
+
+            result = draft_taskpack_files(
+                project_root=repo,
+                goal="Implement one narrow local fix.",
+                draft_root=drafts,
+                taskpack_id="small-worker-controller",
+                write_scope=["src/"],
+                risk_target="L1",
+            )
+            loaded = load_taskpack(result["taskpack_dir"])
+
+            self.assertEqual(
+                loaded["taskpack"]["policy"]["independent_review_mode"],
+                "milestone",
+            )
+            self.assertEqual(
+                [item["required_role"] for item in loaded["backlog"]["items"]],
+                ["implementation_worker"],
+            )
+            self.assertEqual(validate_taskpack(result["taskpack_dir"])["status"], "accepted")
+
+    def test_validate_taskpack_accepts_one_declared_l2_milestone_reviewer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            drafts = root / "drafts"
+            _init_repo(repo)
+            result = draft_taskpack_files(
+                project_root=repo,
+                goal="Implement one substantial cross-cutting feature.",
+                draft_root=drafts,
+                taskpack_id="l2-milestone-review",
+                write_scope=["src/"],
+                risk_target="L2",
+            )
+            taskpack_dir = Path(result["taskpack_dir"])
+            loaded = load_taskpack(taskpack_dir)
+            implementation = next(
+                item
+                for item in loaded["backlog"]["items"]
+                if item["required_role"] == "implementation_worker"
+            )
+            loaded["backlog"]["items"].append(
+                {
+                    "task_id": "TASK-MILESTONE-REVIEW",
+                    "milestone_id": implementation["milestone_id"],
+                    "objective": "Review the completed L2 milestone once.",
+                    "work_type": "semantic_review",
+                    "review_scope": "milestone",
+                    "goal_alignment": "Check the integrated feature before source merge.",
+                    "required_deliverables": ["independent_semantic_review"],
+                    "backlog_status": "ready",
+                    "risk_target": "L1",
+                    "depends_on": [implementation["task_id"]],
+                    "read_scope": ["src/"],
+                    "write_scope": [".agentteam/generated/"],
+                    "expected_output_artifacts": [],
+                    "required_role": "reviewer",
+                    "blockers": [],
+                }
+            )
+            loaded["agent_pool"]["agents"].append(
+                {
+                    "agent_id": "agent-reviewer-1",
+                    "role": "reviewer",
+                    "status": "idle",
+                    "inbox_path": "mailboxes/agent-reviewer-1/inbox.jsonl",
+                    "outbox_path": "mailboxes/agent-reviewer-1/outbox.jsonl",
+                }
+            )
+            loaded["agent_pool"]["role_runtime_profiles"]["reviewer"] = {
+                "adapter": "codex"
+            }
+            for name, value in (
+                ("agent_pool.json", loaded["agent_pool"]),
+                ("backlog.json", loaded["backlog"]),
+            ):
+                (taskpack_dir / name).write_text(
+                    json.dumps(value, sort_keys=True),
+                    encoding="utf-8",
+                )
+
             self.assertEqual(validate_taskpack(taskpack_dir)["status"], "accepted")
 
     def test_taskpack_validation_rejects_existing_directory_as_output_artifact(self):
@@ -480,6 +735,10 @@ class IndependentReviewTests(unittest.TestCase):
             self.assertEqual(record["parent_decision_id"], "DEC-implementation")
             self.assertEqual(record["selected_option"], "repair")
             self.assertEqual(
+                record["statement"],
+                "Independent review of TASK-IMPLEMENT-ATTEMPT-001 recommends repair.",
+            )
+            self.assertEqual(
                 ledger.artifact_links(record["decision_id"])[0]["artifact_kind"],
                 "report",
             )
@@ -493,6 +752,78 @@ class IndependentReviewTests(unittest.TestCase):
                 first["independent_review_artifact_sha256"],
             )
             self.assertEqual(artifact["review"]["reviewed_code_state"]["commit_sha"], "a" * 40)
+
+    def test_milestone_review_decision_scope_binds_every_reviewed_task(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work_root = Path(temporary) / "work"
+            run_dir = work_root / "runs" / "RUN-MILESTONE"
+            run_dir.mkdir(parents=True)
+            ledger = DecisionLedger.create(work_root)
+            ledger.append_decision(_decision())
+            binding = {
+                "work_root": str(work_root),
+                "root_decision_id": "DEC-implementation",
+                "task_bindings": {
+                    "TASK-A": "DEC-implementation",
+                    "TASK-B": "DEC-implementation",
+                },
+            }
+            review_task = {
+                "task_id": "TASK-REVIEW-M0",
+                "milestone_id": "M0",
+                "required_role": "reviewer",
+                "review_scope": "milestone",
+                "depends_on": ["TASK-A", "TASK-B"],
+            }
+            dependency_results = [
+                _implementation_result(
+                    "TASK-A",
+                    agent_id="agent-implementation-a",
+                    commit_character="a",
+                ),
+                _implementation_result(
+                    "TASK-B",
+                    agent_id="agent-implementation-b",
+                    commit_character="b",
+                ),
+            ]
+            contract = build_review_dispatch_contract(
+                review_task,
+                dependency_results,
+            )
+            review = _review(contract, "repair")
+            validated = validate_independent_review(
+                review,
+                dispatch_contract=contract,
+                reviewer_agent_id="agent-reviewer",
+                reviewer_role="reviewer",
+                implementation_agent_ids=[
+                    "agent-implementation-a",
+                    "agent-implementation-b",
+                ],
+            )
+
+            published = publish_independent_review(
+                binding,
+                run_dir,
+                validated,
+                review_task_id="TASK-REVIEW-M0",
+                review_attempt_id="TASK-REVIEW-M0-ATTEMPT-001",
+                reviewed_parent_decision_id="DEC-implementation",
+                created_at="2026-08-18T03:00:00Z",
+            )
+
+            record = {
+                item["decision_id"]: item for item in ledger.latest_decisions()
+            }[published["independent_review_decision_id"]]
+            self.assertIn("task:TASK-A", record["scope"])
+            self.assertIn("task:TASK-B", record["scope"])
+            self.assertIn("attempt:TASK-A-ATTEMPT-001", record["scope"])
+            self.assertIn("attempt:TASK-B-ATTEMPT-001", record["scope"])
+            self.assertEqual(
+                validated["reviewed_code_state"]["commit_sha"],
+                "b" * 40,
+            )
 
     def test_scheduler_persists_review_and_enforces_repair_only_route(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -638,6 +969,7 @@ class IndependentReviewTests(unittest.TestCase):
         )
         self.assertEqual(queue["independent_review_recommendation"], "replan")
         self.assertEqual(queue["selected_item"]["required_role"], "task_planner")
+        self.assertNotIn("reviewed_task_ids", queue["selected_item"])
         self.assertNotIn("unrelated", queue["next_goal"])
 
         l3_summary = {
@@ -653,6 +985,37 @@ class IndependentReviewTests(unittest.TestCase):
         )
         self.assertEqual(l3_queue["queue_status"], "no_auto_dispatchable_items")
         self.assertIsNone(l3_queue["next_command"])
+
+        milestone_contract = build_review_dispatch_contract(
+            {
+                "task_id": "TASK-REVIEW-M0",
+                "milestone_id": "M0",
+                "required_role": "reviewer",
+                "review_scope": "milestone",
+                "depends_on": ["TASK-A", "TASK-B"],
+            },
+            [
+                _implementation_result("TASK-A", agent_id="agent-a"),
+                _implementation_result(
+                    "TASK-B",
+                    agent_id="agent-b",
+                    commit_character="b",
+                ),
+            ],
+        )
+        milestone_review = _review(milestone_contract, "repair")
+        milestone_queue = build_follow_up_queue_summary(
+            source_report={
+                "completion_summary": {
+                    "independent_review_outcome": milestone_review,
+                }
+            },
+            source_taskpack_id="TASKPACK-002",
+        )
+        selected = milestone_queue["selected_item"]
+        self.assertEqual(selected["reviewed_milestone_id"], "M0")
+        self.assertEqual(selected["reviewed_task_ids"], ["TASK-A", "TASK-B"])
+        self.assertNotIn("reviewed_task_id", selected)
 
     def test_taskpack_review_shape_is_optional_but_strict_when_declared(self):
         errors = []
@@ -694,6 +1057,70 @@ class IndependentReviewTests(unittest.TestCase):
             errors,
         )
         self.assertIn("exactly one", errors[0])
+
+    def test_milestone_review_requires_large_scope_and_complete_dependency_set(self):
+        implementation_tasks = [
+            {
+                "task_id": "TASK-A",
+                "milestone_id": "M0",
+                "required_role": "implementation_worker",
+                "risk_target": "L1",
+                "depends_on": [],
+            },
+            {
+                "task_id": "TASK-B",
+                "milestone_id": "M0",
+                "required_role": "implementation_worker",
+                "risk_target": "L2",
+                "depends_on": [],
+            },
+        ]
+        review = {
+            "task_id": "TASK-REVIEW",
+            "milestone_id": "M0",
+            "required_role": "reviewer",
+            "work_type": "semantic_review",
+            "review_scope": "milestone",
+            "depends_on": ["TASK-A", "TASK-B"],
+            "backlog_status": "ready",
+            "blockers": [],
+            "expected_output_artifacts": [],
+        }
+        errors = []
+        _validate_independent_review_tasks(
+            [*implementation_tasks, review],
+            errors,
+            review_mode="milestone",
+        )
+        self.assertEqual(errors, [])
+
+        errors = []
+        _validate_independent_review_tasks(
+            [
+                {**implementation_tasks[0]},
+                {
+                    **review,
+                    "depends_on": ["TASK-A"],
+                },
+            ],
+            errors,
+            review_mode="milestone",
+        )
+        self.assertTrue(
+            any("L0/L1-only milestone" in error for error in errors),
+            errors,
+        )
+
+        errors = []
+        _validate_independent_review_tasks(
+            [*implementation_tasks, {**review, "depends_on": ["TASK-B"]}],
+            errors,
+            review_mode="milestone",
+        )
+        self.assertTrue(
+            any("every pre-review implementation task" in error for error in errors),
+            errors,
+        )
 
 
 if __name__ == "__main__":

@@ -36,6 +36,8 @@ TASK_RISK_TARGETS = {"L0", "L1", "L2", "L3"}
 DIRECT_IMPLEMENTATION_RISK_TARGETS = {"L0", "L1"}
 REPO_MAP_REQUIRED_RISK_TARGETS = {"L2"}
 SEMANTIC_GATE_RISK_TARGETS = {"L3"}
+INDEPENDENT_REVIEW_MODES = {"task", "milestone"}
+DEFAULT_INDEPENDENT_REVIEW_MODE = "milestone"
 DEFAULT_DAEMON_MAX_STEPS = 45000
 DEFAULT_CODEX_RUNTIME_TIMEOUT_SECONDS = 3600
 DEFAULT_LEASE_TIMEOUT_GRACE_SECONDS = 60
@@ -334,6 +336,7 @@ def draft_taskpack_files(
         "policy": {
             "allow_merge": bool(allow_merge),
             "merge_requires_verified_integration": True,
+            "independent_review_mode": DEFAULT_INDEPENDENT_REVIEW_MODE,
         },
         "files": {
             "agent_pool": "agent_pool.json",
@@ -2546,7 +2549,8 @@ def validate_taskpack(taskpack_dir):
                     dependency_graph[task_id].append(dependency)
 
     _validate_dependency_graph(dependency_graph, seen_task_ids, errors)
-    _validate_independent_review_tasks(items, errors)
+    review_mode = _taskpack_independent_review_mode(taskpack, errors)
+    _validate_independent_review_tasks(items, errors, review_mode=review_mode)
     if semantic_contract_enabled and goal_kind == "optimization" and not has_optimization_code_item:
         errors.append(
             "optimization taskpack requires at least one ready code-facing backlog item "
@@ -2606,18 +2610,35 @@ def validate_taskpack(taskpack_dir):
     return {"status": "accepted", "taskpack_id": taskpack_id, "errors": []}
 
 
-def _validate_independent_review_tasks(items, errors):
-    """Require one canonical, read-only review stage when a review is declared."""
+def _taskpack_independent_review_mode(taskpack, errors):
+    policy = taskpack.get("policy")
+    if not isinstance(policy, dict):
+        return "task"
+    mode = policy.get("independent_review_mode")
+    if mode is None:
+        return "task"
+    if mode not in INDEPENDENT_REVIEW_MODES:
+        errors.append(
+            "policy.independent_review_mode must be task or milestone"
+        )
+        return "task"
+    return mode
+
+
+def _validate_independent_review_tasks(items, errors, *, review_mode="task"):
+    """Validate legacy task review or one aggregate review per milestone."""
     by_id = {
         item.get("task_id"): item
         for item in items
         if isinstance(item, dict) and isinstance(item.get("task_id"), str)
     }
+    review_items = []
     for item in by_id.values():
         role = item.get("required_role")
         work_type = item.get("work_type")
         if role not in REVIEWER_ROLE_ALIASES and work_type not in REVIEW_WORK_TYPES:
             continue
+        review_items.append(item)
         if role != CANONICAL_REVIEWER_ROLE:
             errors.append(
                 f"{item['task_id']} independent reviewer must use canonical role reviewer"
@@ -2628,10 +2649,22 @@ def _validate_independent_review_tasks(items, errors):
             if by_id.get(dependency_id, {}).get("required_role")
             in {"implementation_worker", "repair_worker"}
         ]
-        if len(implementation_dependencies) != 1:
-            errors.append(
-                f"{item['task_id']} independent reviewer must depend on exactly "
-                "one implementation_worker or repair_worker task"
+        if review_mode == "task":
+            if item.get("review_scope") not in (None, "task"):
+                errors.append(
+                    f"{item['task_id']} task reviewer review_scope must be task"
+                )
+            if len(implementation_dependencies) != 1:
+                errors.append(
+                    f"{item['task_id']} independent reviewer must depend on exactly "
+                    "one implementation_worker or repair_worker task"
+                )
+        else:
+            _validate_milestone_review_dependencies(
+                item,
+                by_id,
+                implementation_dependencies,
+                errors,
             )
         if work_type not in REVIEW_WORK_TYPES:
             errors.append(
@@ -2648,6 +2681,81 @@ def _validate_independent_review_tasks(items, errors):
                 f"{item['task_id']} independent reviewer output is controller-persisted; "
                 "expected_output_artifacts must be empty"
             )
+
+    if review_mode == "milestone":
+        reviewers_by_milestone = {}
+        for item in review_items:
+            reviewers_by_milestone.setdefault(item.get("milestone_id"), []).append(
+                item["task_id"]
+            )
+        for milestone_id, reviewer_ids in reviewers_by_milestone.items():
+            if len(reviewer_ids) > 1:
+                errors.append(
+                    f"milestone {milestone_id or '<missing>'} must have at most one "
+                    "independent reviewer: {', '.join(sorted(reviewer_ids))}"
+                )
+
+
+def _validate_milestone_review_dependencies(
+    review_item,
+    by_id,
+    implementation_dependencies,
+    errors,
+):
+    task_id = review_item["task_id"]
+    milestone_id = review_item.get("milestone_id")
+    if not isinstance(milestone_id, str) or not milestone_id:
+        errors.append(f"{task_id} milestone reviewer requires milestone_id")
+        return
+    if review_item.get("review_scope") != "milestone":
+        errors.append(f"{task_id} milestone reviewer review_scope must be milestone")
+
+    reviewed_items = [
+        item
+        for item in by_id.values()
+        if item.get("milestone_id") == milestone_id
+        and item.get("required_role") in {"implementation_worker", "repair_worker"}
+        and not _task_transitively_depends_on(item, task_id, by_id)
+    ]
+    expected_dependencies = {item["task_id"] for item in reviewed_items}
+    actual_dependencies = set(implementation_dependencies)
+    declared_dependencies = set(review_item.get("depends_on", []))
+    if not expected_dependencies:
+        errors.append(
+            f"{task_id} milestone reviewer requires at least one pre-review "
+            "implementation task"
+        )
+    elif (
+        actual_dependencies != expected_dependencies
+        or declared_dependencies != expected_dependencies
+    ):
+        errors.append(
+            f"{task_id} milestone reviewer must depend on every pre-review "
+            f"implementation task in {milestone_id}"
+        )
+    if reviewed_items and not any(
+        _effective_task_risk_target(item) in {"L2", "L3"}
+        for item in reviewed_items
+    ):
+        errors.append(
+            f"{task_id} milestone reviewer is not allowed for an L0/L1-only milestone"
+        )
+
+
+def _task_transitively_depends_on(item, target_task_id, by_id):
+    pending = list(item.get("depends_on", []))
+    visited = set()
+    while pending:
+        dependency_id = pending.pop()
+        if dependency_id == target_task_id:
+            return True
+        if dependency_id in visited:
+            continue
+        visited.add(dependency_id)
+        dependency = by_id.get(dependency_id)
+        if isinstance(dependency, dict):
+            pending.extend(dependency.get("depends_on", []))
+    return False
 
 
 def _validate_expected_output_artifact_files(

@@ -117,6 +117,27 @@ Benchmark taskpacks must pin a fixed profile or use their separately frozen
 experiment model contract. Adaptive production routing must not silently alter
 a controlled comparison.
 
+#### Independent review routing
+
+New taskpacks default to
+`policy.independent_review_mode: milestone`. Under this mode:
+
+- L0/L1 tasks implement and self-test without an independent model reviewer;
+- the Controller still runs the declared verification and checks the actual
+  diff, write scope, and integration result;
+- a substantial L2 milestone may declare one reviewer after all of its
+  implementation and repair tasks complete;
+- the reviewer receives one aggregate contract bound to the final integration
+  HEAD and every reviewed task/attempt;
+- L3 work still requires semantic architecture authority before implementation.
+
+The taskpack author decides whether an L2 milestone is substantial enough to
+require review. Cross-module changes, public or semantic contract changes, and
+operator-requested reviews are normal reasons. A reviewer is not added merely
+because a small task has tests. Use
+`policy.independent_review_mode: task` only for an explicit single-task review;
+taskpacks without this field retain legacy task-level behavior for replay.
+
 ### `agentteam doctor`
 
 Checks whether the current project is ready to run AgentTeam.

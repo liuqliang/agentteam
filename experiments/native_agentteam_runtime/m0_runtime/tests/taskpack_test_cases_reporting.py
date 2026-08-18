@@ -848,6 +848,66 @@ class ReportingMixin:
             self.assertNotIn("independent_review:", stdout.getvalue())
 
 
+    def test_run_status_summary_projects_milestone_review_compactly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            work_root = tmp_path / "work"
+            run_dir = work_root / "runs" / "milestone-review-run"
+            _write_json(
+                run_dir / "state" / "two_phase_scheduler_state.json",
+                {
+                    "scheduler_status": "idle",
+                    "backlog": {"items": []},
+                    "inflight_attempts": [],
+                    "steps": [
+                        {
+                            "step_status": "processed",
+                            "validation_status": "accepted",
+                            "result": {
+                                "independent_review": {
+                                    "recommendation": "accept",
+                                    "review_scope": "milestone",
+                                    "task_or_milestone": "M42",
+                                    "reviewed_task_ids": ["TASK-A", "TASK-B"],
+                                    "reviewed_attempt_ids": [
+                                        "TASK-A-ATTEMPT-001",
+                                        "TASK-B-ATTEMPT-001",
+                                    ],
+                                },
+                                "independent_review_decision_id": "DEC-review-m42",
+                            },
+                        }
+                    ],
+                },
+            )
+            profile = {"project_key": "fixture", "work_root": str(work_root)}
+
+            summary = _build_run_status_summary(profile, run_dir)
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                _write_status_text(summary)
+
+            self.assertEqual(
+                summary["independent_review"],
+                {
+                    "recommendation": "accept",
+                    "review_scope": "milestone",
+                    "reviewed_milestone_id": "M42",
+                    "reviewed_task_ids": ["TASK-A", "TASK-B"],
+                    "reviewed_attempt_ids": [
+                        "TASK-A-ATTEMPT-001",
+                        "TASK-B-ATTEMPT-001",
+                    ],
+                    "decision_id": "DEC-review-m42",
+                },
+            )
+            self.assertIn(
+                "independent_review: recommendation=accept reviewed_milestone=M42 "
+                "reviewed_tasks=2 decision_id=DEC-review-m42",
+                stdout.getvalue(),
+            )
+
+
     def test_run_status_summary_preserves_token_usage_source_and_unavailable_reason(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

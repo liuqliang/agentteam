@@ -14,6 +14,8 @@ from .experiment_contract import canonical_json_bytes
 
 
 REVIEW_SCHEMA_VERSION = "independent_semantic_review.v1"
+MILESTONE_REVIEW_SCHEMA_VERSION = "independent_semantic_review.v2"
+MILESTONE_REVIEW_SCOPE = "milestone"
 REVIEW_RECOMMENDATIONS = ("accept", "repair", "replan", "escalate_l3")
 CANONICAL_REVIEWER_ROLE = "reviewer"
 REVIEWER_ROLE_ALIASES = frozenset(
@@ -75,6 +77,50 @@ def build_review_dispatch_contract(task, dependency_result):
     """Build the compact controller-owned lineage a reviewer must echo."""
     if not is_independent_reviewer_task(task):
         return None
+    if task.get("review_scope") == MILESTONE_REVIEW_SCOPE:
+        dependency_results = _dependency_results(dependency_result)
+        if not dependency_results:
+            raise IndependentReviewError(
+                "milestone reviewer has no completed implementation dependencies"
+            )
+        final_result = dependency_results[-1]
+        return {
+            "schema_version": MILESTONE_REVIEW_SCHEMA_VERSION,
+            "review_scope": MILESTONE_REVIEW_SCOPE,
+            "recommendation_values": list(REVIEW_RECOMMENDATIONS),
+            "required_output_key": "independent_review",
+            "reviewed_task_ids": [result.get("task_id") for result in dependency_results],
+            "reviewed_attempt_ids": [
+                result.get("attempt_id") for result in dependency_results
+            ],
+            "task_or_milestone": task.get("milestone_id")
+            or final_result.get("milestone_id")
+            or final_result.get("task_id"),
+            "reviewed_code_state": _reviewed_code_state(final_result),
+            "controller_verifications": [
+                {
+                    "task_id": result.get("task_id"),
+                    "attempt_id": result.get("attempt_id"),
+                    **_controller_verification(result),
+                }
+                for result in dependency_results
+            ],
+            "required_fields": [
+                "schema_version",
+                "review_scope",
+                "recommendation",
+                "reviewed_task_ids",
+                "reviewed_attempt_ids",
+                "task_or_milestone",
+                "reviewed_code_state",
+                "controller_verifications",
+                "evidence_references",
+                "rationale",
+                "unresolved_items",
+                "reviewer",
+            ],
+        }
+    dependency_result = _single_dependency_result(dependency_result)
     reviewed_code_state = _reviewed_code_state(dependency_result)
     return {
         "schema_version": REVIEW_SCHEMA_VERSION,
@@ -110,7 +156,8 @@ def validate_independent_review(
     dispatch_contract,
     reviewer_agent_id,
     reviewer_role,
-    implementation_agent_id,
+    implementation_agent_id=None,
+    implementation_agent_ids=None,
 ):
     if not isinstance(review, dict):
         raise IndependentReviewError("output.independent_review must be an object")
@@ -120,23 +167,40 @@ def validate_independent_review(
             "independent_review fields must be exactly: "
             + ", ".join(sorted(required))
         )
-    if review["schema_version"] != REVIEW_SCHEMA_VERSION:
+    expected_schema_version = dispatch_contract["schema_version"]
+    if review["schema_version"] != expected_schema_version:
         raise IndependentReviewError(
-            f"independent_review.schema_version must be {REVIEW_SCHEMA_VERSION}"
+            "independent_review.schema_version must be "
+            f"{expected_schema_version}"
         )
     recommendation = review["recommendation"]
     if recommendation not in REVIEW_RECOMMENDATIONS:
         raise IndependentReviewError("independent_review.recommendation is unsupported")
-    for field in ("reviewed_task_id", "reviewed_attempt_id", "task_or_milestone"):
+    lineage_fields = (
+        (
+            "review_scope",
+            "reviewed_task_ids",
+            "reviewed_attempt_ids",
+            "task_or_milestone",
+        )
+        if expected_schema_version == MILESTONE_REVIEW_SCHEMA_VERSION
+        else ("reviewed_task_id", "reviewed_attempt_id", "task_or_milestone")
+    )
+    for field in lineage_fields:
         if review[field] != dispatch_contract[field]:
             raise IndependentReviewError(f"independent_review.{field} differs from dispatch lineage")
     if review["reviewed_code_state"] != dispatch_contract["reviewed_code_state"]:
         raise IndependentReviewError(
             "independent_review.reviewed_code_state differs from controller code state"
         )
-    if review["controller_verification"] != dispatch_contract["controller_verification"]:
+    verification_field = (
+        "controller_verifications"
+        if expected_schema_version == MILESTONE_REVIEW_SCHEMA_VERSION
+        else "controller_verification"
+    )
+    if review[verification_field] != dispatch_contract[verification_field]:
         raise IndependentReviewError(
-            "independent_review.controller_verification differs from controller evidence"
+            f"independent_review.{verification_field} differs from controller evidence"
         )
     reviewer = review["reviewer"]
     if not isinstance(reviewer, dict) or set(reviewer) != {"agent_id", "role"}:
@@ -145,9 +209,18 @@ def validate_independent_review(
         )
     if reviewer != {"agent_id": reviewer_agent_id, "role": reviewer_role}:
         raise IndependentReviewError("independent_review.reviewer differs from dispatch identity")
-    if not isinstance(implementation_agent_id, str) or not implementation_agent_id:
+    reviewed_agent_ids = implementation_agent_ids
+    if reviewed_agent_ids is None:
+        reviewed_agent_ids = [implementation_agent_id]
+    if (
+        not isinstance(reviewed_agent_ids, list)
+        or not reviewed_agent_ids
+        or not all(
+            isinstance(agent_id, str) and agent_id for agent_id in reviewed_agent_ids
+        )
+    ):
         raise IndependentReviewError("reviewed implementation agent identity is unavailable")
-    if reviewer_agent_id == implementation_agent_id:
+    if reviewer_agent_id in reviewed_agent_ids:
         raise IndependentReviewError("implementation worker cannot review its own result")
     _require_string(review["rationale"], "independent_review.rationale", 2000)
     _require_string_list(
@@ -215,8 +288,15 @@ def publish_independent_review(
         result["independent_review_persistence"] = "run_artifact"
         return result
 
+    reviewed_task_ids = _reviewed_task_ids(review)
+    reviewed_attempt_ids = _reviewed_attempt_ids(review)
     parent = reviewed_parent_decision_id or inherited_decision_id(
-        binding, review["reviewed_task_id"]
+        binding, reviewed_task_ids[-1]
+    )
+    reviewed_subject = (
+        review["task_or_milestone"]
+        if review.get("review_scope") == MILESTONE_REVIEW_SCOPE
+        else review["reviewed_attempt_id"]
     )
     decision_id = "DEC-review-" + identity
     record = {
@@ -229,7 +309,7 @@ def publish_independent_review(
         "parent_decision_id": parent,
         "supersedes_decision_id": None,
         "statement": (
-            f"Independent review of {review['reviewed_attempt_id']} recommends "
+            f"Independent review of {reviewed_subject} recommends "
             f"{review['recommendation']}."
         ),
         "selected_option": review["recommendation"],
@@ -244,8 +324,8 @@ def publish_independent_review(
         "rationale": review["rationale"],
         "scope": [
             f"run:{run_dir.name}",
-            f"task:{review['reviewed_task_id']}",
-            f"attempt:{review['reviewed_attempt_id']}",
+            *[f"task:{task_id}" for task_id in reviewed_task_ids],
+            *[f"attempt:{attempt_id}" for attempt_id in reviewed_attempt_ids],
             f"review-task:{review_task_id}",
         ],
         "expected_outcome": review_authorization(review["recommendation"])["summary"],
@@ -345,6 +425,47 @@ def _controller_verification(result):
         "evidence_status": result.get("evidence_status"),
         "acceptance_decision_id": result.get("acceptance_decision_id"),
     }
+
+
+def _dependency_results(value):
+    if isinstance(value, list):
+        if not all(isinstance(item, dict) for item in value):
+            raise IndependentReviewError(
+                "review dependencies must be completed result objects"
+            )
+        return value
+    if isinstance(value, dict):
+        return [value]
+    raise IndependentReviewError("review dependency result is unavailable")
+
+
+def _single_dependency_result(value):
+    results = _dependency_results(value)
+    if len(results) != 1:
+        raise IndependentReviewError(
+            "task reviewer requires exactly one completed implementation dependency"
+        )
+    return results[0]
+
+
+def _reviewed_task_ids(review):
+    task_ids = review.get("reviewed_task_ids")
+    if isinstance(task_ids, list) and task_ids:
+        return list(task_ids)
+    task_id = review.get("reviewed_task_id")
+    if isinstance(task_id, str) and task_id:
+        return [task_id]
+    raise IndependentReviewError("independent review has no reviewed task lineage")
+
+
+def _reviewed_attempt_ids(review):
+    attempt_ids = review.get("reviewed_attempt_ids")
+    if isinstance(attempt_ids, list) and attempt_ids:
+        return list(attempt_ids)
+    attempt_id = review.get("reviewed_attempt_id")
+    if isinstance(attempt_id, str) and attempt_id:
+        return [attempt_id]
+    raise IndependentReviewError("independent review has no reviewed attempt lineage")
 
 
 def _require_string(value, field, limit):
