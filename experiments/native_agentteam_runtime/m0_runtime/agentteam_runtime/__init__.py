@@ -25,6 +25,11 @@ _EXPORTS = {
     "FeishuWebhookNotifier": (".notifications", "FeishuWebhookNotifier"),
     "FileScheduler": (".m0_runtime", "FileScheduler"),
     "FileSchedulerDaemon": (".daemon", "FileSchedulerDaemon"),
+    "ReviewContextError": (".review_context", "ReviewContextError"),
+    "REVIEW_CONTEXT_SCHEMA_VERSION": (
+        ".review_context",
+        "REVIEW_CONTEXT_SCHEMA_VERSION",
+    ),
     "merge_verified_integration_batch": (
         ".integration_batch",
         "merge_verified_integration_batch",
@@ -48,6 +53,7 @@ _EXPORTS = {
     "build_repository_map": (".repo_map", "build_repository_map"),
     "build_runtime_observability": (".observability", "build_runtime_observability"),
     "build_project_stats": (".projection_db", "build_project_stats"),
+    "build_review_context": (".review_context", "build_review_context"),
     "artifact_cost_snapshot": (
         ".decision_artifact_lifecycle",
         "artifact_cost_snapshot",
@@ -64,6 +70,11 @@ _EXPORTS = {
     "validate_independent_review": (
         ".independent_review",
         "validate_independent_review",
+    ),
+    "validate_review_context": (".review_context", "validate_review_context"),
+    "validate_review_context_binding": (
+        ".review_context",
+        "validate_review_context_binding",
     ),
     "build_taskpack_runtime_args": (".taskpack", "build_taskpack_runtime_args"),
     "build_feishu_notification_sink_from_env": (
@@ -123,6 +134,7 @@ _EXPORTS = {
         ".projection_db",
         "read_projected_decision_graph",
     ),
+    "review_context_sha256": (".review_context", "review_context_sha256"),
     "rebuild_project_projection_db": (
         ".projection_db",
         "rebuild_project_projection_db",
