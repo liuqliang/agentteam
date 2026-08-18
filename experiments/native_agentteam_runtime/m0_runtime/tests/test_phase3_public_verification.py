@@ -144,7 +144,7 @@ class Phase3PublicVerificationTests(unittest.TestCase):
         self.assertEqual(PUBLIC_DEPENDENCY_TREE_MAX_ENTRIES, 100_000)
         self.assertEqual(
             PUBLIC_DEPENDENCY_TREE_MAX_BYTES,
-            2 * 1024 * 1024 * 1024,
+            4 * 1024 * 1024 * 1024,
         )
 
     def test_authority_binds_tree_python_and_commands(self):
