@@ -10,7 +10,7 @@ Status: frozen for reviewer-only recovery execution.
 
 This test does not retry the failed v2 implementation provider invocation. The
 operator materializes the retained candidate in a new isolated target commit
-after focused inspection. A deterministic staging task creates a small marker,
+after focused inspection. The built-in deterministic fake runtime creates a small marker,
 causing the controller to integrate the exact candidate baseline and run its
 focused verification. One real reviewer then evaluates that integrated state.
 
@@ -23,7 +23,7 @@ structured recommendation, and persist its artifact and decision?
 ## Execution
 
 - Taskpack: `independent-review-live-v3`
-- Stage 1: deterministic shell worker; no model invocation
+- Stage 1: built-in deterministic fake worker; no model invocation
 - Stage 2: one `reviewer` Codex invocation
 - Reviewer route: `gpt-5.6-terra`, medium reasoning
 - Maximum inflight attempts: `1`
@@ -33,9 +33,11 @@ structured recommendation, and persist its artifact and decision?
 - Provider invocation limit: `1`
 - Settled token observation boundary: `1,500,000` tokens
 
-The reviewer command uses Codex `--output-schema` with a strict role-specific
-schema. This tests the available provider mechanism without yet changing the
-global adapter contract for every AgentTeam role.
+The run process prepends a test-only Codex wrapper that injects
+`--output-schema` with a strict role-specific schema. The taskpack itself does
+not gain an arbitrary command surface. This tests the available provider
+mechanism without yet changing the global adapter contract for every AgentTeam
+role.
 
 ## Authority And Lineage
 
