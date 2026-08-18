@@ -1640,6 +1640,16 @@ def _author_prompt(
         "- agent_pool contains at least one idle agent with role implementation_worker",
         "- backlog.items contains at least one ready item with required_role implementation_worker",
         (
+            "- when the goal requires independent semantic review, declare a distinct idle reviewer "
+            "agent and a reviewer task with work_type semantic_review that depends directly on exactly "
+            "one implementation_worker task; the runtime supplies the lineage-bound output contract"
+        ),
+        (
+            "- reviewer tasks emit output.independent_review with accept, repair, replan, or "
+            "escalate_l3; they do not modify or approve their own implementation and passing tests "
+            "remain controller evidence rather than semantic acceptance"
+        ),
+        (
             "- risk_target routing is mechanical: treat missing or unclear risk_target as L2; "
             "risk_target in L0 or L1 means route directly to implementation_worker without "
             "repo_map_agent, repo_map_handoff, or depends_on on a repo_map task"

@@ -57,6 +57,14 @@ _EXPORTS = {
         "build_legacy_decision_index",
     ),
     "DecisionLedger": (".decision_ledger", "DecisionLedger"),
+    "publish_independent_review": (
+        ".independent_review",
+        "publish_independent_review",
+    ),
+    "validate_independent_review": (
+        ".independent_review",
+        "validate_independent_review",
+    ),
     "build_taskpack_runtime_args": (".taskpack", "build_taskpack_runtime_args"),
     "build_feishu_notification_sink_from_env": (
         ".notifications",

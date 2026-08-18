@@ -2534,6 +2534,7 @@ def validate_taskpack(taskpack_dir):
                     dependency_graph[task_id].append(dependency)
 
     _validate_dependency_graph(dependency_graph, seen_task_ids, errors)
+    _validate_independent_review_tasks(items, errors)
     if semantic_contract_enabled and goal_kind == "optimization" and not has_optimization_code_item:
         errors.append(
             "optimization taskpack requires at least one ready code-facing backlog item "
@@ -2591,6 +2592,33 @@ def validate_taskpack(taskpack_dir):
     if errors:
         raise TaskpackValidationError("; ".join(errors))
     return {"status": "accepted", "taskpack_id": taskpack_id, "errors": []}
+
+
+def _validate_independent_review_tasks(items, errors):
+    """Validate only explicitly declared reviewer tasks; legacy taskpacks are unchanged."""
+    by_id = {
+        item.get("task_id"): item
+        for item in items
+        if isinstance(item, dict) and isinstance(item.get("task_id"), str)
+    }
+    for item in by_id.values():
+        if item.get("required_role") not in {"reviewer", "code_reviewer"}:
+            continue
+        implementation_dependencies = [
+            dependency_id
+            for dependency_id in item.get("depends_on", [])
+            if by_id.get(dependency_id, {}).get("required_role")
+            in {"implementation_worker", "repair_worker"}
+        ]
+        if len(implementation_dependencies) != 1:
+            errors.append(
+                f"{item['task_id']} independent reviewer must depend on exactly "
+                "one implementation_worker or repair_worker task"
+            )
+        if item.get("work_type") not in {None, "semantic_review", "code_review"}:
+            errors.append(
+                f"{item['task_id']} reviewer work_type must be semantic_review or code_review"
+            )
 
 
 def _verification_command_allowed(executable, project_root):

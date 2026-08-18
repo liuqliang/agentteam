@@ -66,6 +66,13 @@ from .decision_runtime import (
     record_integration_acceptance,
     require_active_inherited_decision,
 )
+from .independent_review import (
+    IndependentReviewError,
+    build_review_dispatch_contract,
+    is_independent_reviewer_task,
+    publish_independent_review,
+    validate_independent_review,
+)
 from .experiment_controller import (
     ExperimentControllerIntegrityError,
     load_experiment_controller,
@@ -1004,6 +1011,7 @@ class TwoPhaseFileScheduler:
             worktree_path,
             task.get("expected_output_artifacts", []),
         )
+        review_dispatch_contract = self._review_dispatch_contract(task)
         message = {
             "message_id": message_id,
             "from_agent": agent_pool["scheduler_agent_id"],
@@ -1032,6 +1040,11 @@ class TwoPhaseFileScheduler:
                 "input_artifacts": task.get("input_artifacts", []),
                 "expected_output_artifacts": task.get("expected_output_artifacts", []),
                 "materialized_input_artifacts": materialized_input_artifacts,
+                **(
+                    {"independent_review_contract": review_dispatch_contract}
+                    if review_dispatch_contract is not None
+                    else {}
+                ),
                 **(
                     {
                         "verification_ownership": {
@@ -1340,6 +1353,9 @@ class TwoPhaseFileScheduler:
         )
         result = {
             "task_id": inflight["task_id"],
+            "milestone_id": task.get("milestone_id"),
+            "agent_id": inflight["agent_id"],
+            "required_role": task.get("required_role"),
             **(
                 {"decision_id": inflight["decision_id"]}
                 if inflight.get("decision_id")
@@ -1415,6 +1431,33 @@ class TwoPhaseFileScheduler:
             ),
         }
         result.update(_runtime_evidence_summary(task, runtime_result))
+        if is_independent_reviewer_task(task):
+            try:
+                result.update(
+                    self._process_independent_review(
+                        task,
+                        inflight,
+                        runtime_result,
+                    )
+                )
+            except IndependentReviewError as exc:
+                outcome = {
+                    **outcome,
+                    "validation_status": "rejected",
+                    "failure_category": "invalid_independent_review",
+                    "retryable": False,
+                    "semantic_review_required": True,
+                    "semantic_review_reasons": [str(exc)],
+                }
+                result.update(
+                    {
+                        "validation_status": "rejected",
+                        "failure_category": "invalid_independent_review",
+                        "retryable": False,
+                        "semantic_review_required": True,
+                        "semantic_review_reasons": [str(exc)],
+                    }
+                )
         code_state = None
         code_state_events = []
         if (
@@ -2250,6 +2293,26 @@ class TwoPhaseFileScheduler:
                 "retryable": outcome["retryable"],
                 "verified_integration_head_sha": None,
             }
+        independent_review = result.get("independent_review")
+        if isinstance(independent_review, dict):
+            recommendation = independent_review["recommendation"]
+            if recommendation == "escalate_l3":
+                return {
+                    "task_status": "blocked",
+                    "completion_policy": "independent_review_escalate_l3",
+                    "failure_category": "semantic_architecture_authority_required",
+                    "retryable": False,
+                    "verified_integration_head_sha": None,
+                }
+            return {
+                "task_status": "done",
+                "completion_policy": f"independent_review_{recommendation}",
+                "failure_category": None,
+                "retryable": False,
+                "verified_integration_head_sha": result.get(
+                    "independent_review", {}
+                ).get("reviewed_code_state", {}).get("commit_sha"),
+            }
         if not patch_path:
             return {
                 "task_status": "done",
@@ -2371,6 +2434,38 @@ class TwoPhaseFileScheduler:
     def _integrate_accepted_result(self, inflight, result, patch_path, outcome):
         if outcome["validation_status"] != "accepted":
             return []
+        if isinstance(result.get("independent_review"), dict):
+            review = result["independent_review"]
+            result["integration_status"] = "not_applicable"
+            result["integration_block_reason"] = (
+                "semantic_architecture_authority_required"
+                if review["recommendation"] == "escalate_l3"
+                else None
+            )
+            return [
+                self._event(
+                    "checkpoint",
+                    "independent-review-controller",
+                    inflight["agent_id"],
+                    f"independent-review:{inflight['attempt_id']}",
+                    inflight["correlation_id"],
+                    {
+                        "task_id": inflight["task_id"],
+                        "attempt_id": inflight["attempt_id"],
+                        "lease_id": inflight["lease_id"],
+                        "reviewed_task_id": review["reviewed_task_id"],
+                        "reviewed_attempt_id": review["reviewed_attempt_id"],
+                        "checkpoint_kind": "independent_review_decision",
+                        "recommendation": review["recommendation"],
+                        "independent_review_decision_id": result.get(
+                            "independent_review_decision_id"
+                        ),
+                        "independent_review_artifact_id": result.get(
+                            "independent_review_artifact_id"
+                        ),
+                    },
+                )
+            ]
         if _integration_blocked_by_evidence(result, patch_path):
             result["integration_status"] = "blocked"
             result["integration_block_reason"] = "evidence_incomplete"
@@ -2903,8 +2998,122 @@ class TwoPhaseFileScheduler:
                 continue
             if not all(done_by_id.get(dep_id, False) for dep_id in task.get("depends_on", [])):
                 continue
+            if not self._independent_review_authorizes_task(task):
+                continue
             ready.append(task)
         return ready
+
+    def _review_dispatch_contract(self, task):
+        if not is_independent_reviewer_task(task):
+            return None
+        dependency_result = self._review_dependency_result(task)
+        return build_review_dispatch_contract(task, dependency_result)
+
+    def _review_dependency_result(self, task):
+        candidates = []
+        for dependency_id in task.get("depends_on", []):
+            dependency_task = self._task_by_id(dependency_id)
+            if dependency_task.get("required_role") not in {
+                "implementation_worker",
+                "repair_worker",
+            }:
+                continue
+            result = self._latest_task_result(dependency_id)
+            if result is not None:
+                candidates.append(result)
+        if len(candidates) != 1:
+            raise IndependentReviewError(
+                "reviewer task requires exactly one completed implementation dependency"
+            )
+        return candidates[0]
+
+    def _latest_task_result(self, task_id):
+        for step in reversed(self.state.get("steps", [])):
+            result = step.get("result")
+            if isinstance(result, dict) and result.get("task_id") == task_id:
+                return result
+        return None
+
+    def _process_independent_review(self, task, inflight, runtime_result):
+        dependency_result = self._review_dependency_result(task)
+        contract = build_review_dispatch_contract(task, dependency_result)
+        review = validate_independent_review(
+            runtime_result.get("output", {}).get("independent_review"),
+            dispatch_contract=contract,
+            reviewer_agent_id=inflight["agent_id"],
+            reviewer_role=task["required_role"],
+            implementation_agent_id=dependency_result.get("agent_id"),
+        )
+        published = publish_independent_review(
+            self.decision_binding,
+            self.output_dir,
+            review,
+            review_task_id=task["task_id"],
+            review_attempt_id=inflight["attempt_id"],
+            reviewed_parent_decision_id=dependency_result.get(
+                "acceptance_decision_id"
+            ),
+            created_at=self.clock.now(),
+        )
+        self._apply_independent_review_authorization(
+            task["task_id"], review["recommendation"]
+        )
+        return published
+
+    def _apply_independent_review_authorization(self, review_task_id, recommendation):
+        allowed_roles = {
+            "accept": None,
+            "repair": {"repair_worker", "review_or_repair"},
+            "replan": {
+                "task_planner",
+                "planner",
+                "task_slicer",
+                "follow_up_author",
+            },
+            "escalate_l3": set(),
+        }[recommendation]
+        if allowed_roles is None:
+            return
+        for candidate in self.state["backlog"]["items"]:
+            if review_task_id not in candidate.get("depends_on", []):
+                continue
+            if candidate.get("required_role") in allowed_roles:
+                continue
+            candidate["backlog_status"] = "blocked"
+            blockers = candidate.setdefault("blockers", [])
+            blocker = f"independent_review:{review_task_id}:{recommendation}"
+            if blocker not in blockers:
+                blockers.append(blocker)
+
+    def _independent_review_authorizes_task(self, task):
+        for dependency_id in task.get("depends_on", []):
+            dependency_task = self._task_by_id(dependency_id)
+            if not is_independent_reviewer_task(dependency_task):
+                continue
+            dependency_result = self._latest_task_result(dependency_id)
+            if dependency_result is None:
+                return False
+            review = dependency_result.get("independent_review")
+            if not isinstance(review, dict):
+                return False
+            recommendation = review.get("recommendation")
+            role = task.get("required_role")
+            if recommendation == "accept":
+                continue
+            if recommendation == "repair" and role in {
+                "repair_worker",
+                "review_or_repair",
+            }:
+                continue
+            if recommendation == "replan" and role in {
+                "task_planner",
+                "planner",
+                "task_slicer",
+                "follow_up_author",
+            }:
+                continue
+            return False
+        return True
 
     def _mark_inflight_agents_busy(self, agent_pool):
         inflight_agent_ids = {
@@ -3519,6 +3728,7 @@ class TwoPhaseFileScheduler:
     def _event(self, event_type, actor, target_agent_id, idempotency_key, correlation_id, payload):
         decision_id = (
             payload.get("code_state_decision_id")
+            or payload.get("independent_review_decision_id")
             or self._decision_for_task(payload.get("task_id"))
         )
         if event_type in {
@@ -4738,6 +4948,17 @@ def _operator_task_report(step, result):
         "semantic_review_reasons": result.get(
             "semantic_review_reasons",
             [],
+        ),
+        "independent_review": deepcopy(result.get("independent_review")),
+        "independent_review_id": result.get("independent_review_id"),
+        "independent_review_decision_id": result.get(
+            "independent_review_decision_id"
+        ),
+        "independent_review_artifact_path": result.get(
+            "independent_review_artifact_path"
+        ),
+        "independent_review_authorization": deepcopy(
+            result.get("independent_review_authorization")
         ),
         "risks": _operator_semantic_review_risks(result),
         "merge_recommendation": _operator_merge_recommendation(result, operator_summary),

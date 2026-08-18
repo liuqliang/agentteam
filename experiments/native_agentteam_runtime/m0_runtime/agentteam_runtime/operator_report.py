@@ -732,6 +732,23 @@ def render_run_completion_report(report):
             )
         if task.get("missing_evidence"):
             _extend_bullets(lines, "Missing evidence", task.get("missing_evidence"))
+        independent_review = task.get("independent_review")
+        if isinstance(independent_review, dict):
+            lines.append(
+                "- 独立语义评审: "
+                f"recommendation={independent_review.get('recommendation') or 'unknown'}, "
+                f"reviewed_attempt={independent_review.get('reviewed_attempt_id') or 'unknown'}"
+            )
+            _extend_bullets(
+                lines,
+                "评审未解决项",
+                independent_review.get("unresolved_items"),
+            )
+            if task.get("independent_review_decision_id"):
+                lines.append(
+                    "- 评审决策 lineage: "
+                    f"{task['independent_review_decision_id']}"
+                )
         if task.get("merge_recommendation"):
             lines.append(f"- Merge: {task['merge_recommendation']}")
         if task.get("agentteam_target_review_required"):

@@ -768,6 +768,7 @@ class CodexRuntimeAdapter:
                 *self._task_artifact_contract_lines(message),
                 *self._verification_ownership_lines(message),
                 *self._evidence_policy_lines(message),
+                *self._independent_review_contract_lines(message),
                 "Return exactly one JSON object as the final response.",
                 "The JSON object must have this shape:",
                 '{"result_status":"completed|blocked|failed|cancelled","changed_files":["path"],"output":{}}',
@@ -879,6 +880,25 @@ class CodexRuntimeAdapter:
             ),
             "Read each input_artifacts path before relying on repo context.",
             "Write each expected_output_artifacts path when it is part of the task deliverables.",
+        ]
+
+    def _independent_review_contract_lines(self, message):
+        contract = message["payload"].get("independent_review_contract")
+        if not isinstance(contract, dict):
+            return []
+        return [
+            "Independent semantic-review contract:",
+            json.dumps(contract, sort_keys=True),
+            (
+                "Act only as the independent reviewer. Do not modify the reviewed patch. "
+                "Set output.independent_review to an object with exactly the required_fields, "
+                "echo the controller-owned lineage/code-state/verification values exactly, and "
+                "choose one recommendation_values entry. Passing tests are evidence, not semantic acceptance."
+            ),
+            (
+                "The reviewer object must contain your dispatched agent_id and role. "
+                "accept requires unresolved_items=[]; escalate_l3 requires at least one unresolved item."
+            ),
         ]
 
     def _repo_context_package_lines(self, message):

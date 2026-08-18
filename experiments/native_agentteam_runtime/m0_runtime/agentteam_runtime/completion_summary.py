@@ -81,6 +81,11 @@ def build_completion_summary(
         task_reports=task_reports,
     )
     evidence_status_counts = _evidence_status_counts(task_reports)
+    independent_reviews = [
+        task["independent_review"]
+        for task in task_reports
+        if isinstance(task.get("independent_review"), dict)
+    ]
     summary = {
         "status_line": _completion_status_line(run_status, task_count, blocked_count),
         "what_changed": what_changed,
@@ -104,6 +109,10 @@ def build_completion_summary(
         "next_steps": next_steps,
         "merge_recommendations": merge_recommendations,
         "evidence_gaps": evidence_gaps,
+        "independent_reviews": independent_reviews,
+        "independent_review_outcome": (
+            independent_reviews[-1] if independent_reviews else None
+        ),
     }
     if run_status == "awaiting_post_backlog_gates":
         summary["integration_recommendation"] = (
@@ -117,6 +126,7 @@ def build_completion_summary(
         integration_baseline,
         summary,
     )
+    _apply_independent_review_projection(summary)
     summary["review_gate"] = _review_gate_guidance(
         run_id,
         integration_baseline,
@@ -136,6 +146,41 @@ def build_completion_summary(
         completion_summary=summary,
     )
     return summary
+
+
+def _apply_independent_review_projection(summary):
+    review = summary.get("independent_review_outcome")
+    if not isinstance(review, dict):
+        return
+    recommendation = review.get("recommendation")
+    if recommendation == "accept":
+        return
+    projections = {
+        "repair": {
+            "integration_recommendation": "独立语义评审要求先完成有界 repair；当前不得推进合并。",
+            "follow_up_recommendation": {
+                "action": "repair",
+                "reason": "独立 reviewer recommendation=repair；控制器仅可调度 repair_worker。",
+            },
+        },
+        "replan": {
+            "integration_recommendation": "独立语义评审要求重新规划；当前不得推进合并。",
+            "follow_up_recommendation": {
+                "action": "replan",
+                "reason": "独立 reviewer recommendation=replan；控制器仅可调度 planner/follow_up_author。",
+            },
+        },
+        "escalate_l3": {
+            "integration_recommendation": "独立语义评审触发 L3 升级；必须停止并等待 operator 语义架构授权。",
+            "follow_up_recommendation": {
+                "action": "escalate_l3",
+                "reason": "独立 reviewer 发现超出 L2 权限的未解决事项。",
+            },
+        },
+    }
+    projection = projections.get(recommendation)
+    if projection:
+        summary.update(projection)
 
 
 def extend_completion_summary_lines(lines, summary):

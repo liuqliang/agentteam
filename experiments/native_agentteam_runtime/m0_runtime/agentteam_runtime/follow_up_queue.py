@@ -129,6 +129,13 @@ def build_follow_up_queue_summary(
     goal_memory_path = goal_memory.get("memory_path") or projected_goal_memory_path
     if not source_report_path and projected_items:
         source_report_path = projected_items[0].get("source_report_path")
+    items, review_metadata = _apply_independent_review_queue_policy(
+        items,
+        source_report.get("completion_summary"),
+        source_taskpack_id=source_taskpack_id,
+        source_report_path=source_report_path,
+        text_limit=text_limit,
+    )
     items = _dedupe_items(items, limit=max(0, int(limit or 0)))
     next_item = _selected_queue_item(items)
     next_goal = next_item.get("objective") if isinstance(next_item, dict) else None
@@ -145,6 +152,7 @@ def build_follow_up_queue_summary(
         "next_goal": next_goal,
         "next_command": _next_command(source_taskpack_id, next_goal),
         **projection_metadata,
+        **review_metadata,
     }
     if not items:
         summary["operator_hint"] = "No follow-up queue items were found; inspect the report before continuing."
@@ -154,6 +162,61 @@ def build_follow_up_queue_summary(
             "do not auto-dispatch a worker without a concrete implementation or validation goal."
         )
     return summary
+
+
+def _apply_independent_review_queue_policy(
+    items,
+    completion_summary,
+    *,
+    source_taskpack_id,
+    source_report_path,
+    text_limit,
+):
+    summary = completion_summary if isinstance(completion_summary, dict) else {}
+    review = summary.get("independent_review_outcome")
+    if not isinstance(review, dict):
+        return items, {}
+    recommendation = review.get("recommendation")
+    metadata = {"independent_review_recommendation": recommendation}
+    if recommendation == "accept":
+        return items, metadata
+    reviewed_task = review.get("reviewed_task_id") or "reviewed implementation"
+    unresolved = _text_items(review.get("unresolved_items"))
+    detail = unresolved[0] if unresolved else review.get("rationale")
+    detail = _bounded_text(detail, max(80, text_limit // 2)) if detail else None
+    if recommendation == "repair":
+        objective = f"Implement a bounded repair for {reviewed_task}"
+        required_role = "repair_worker"
+        readiness = "ready"
+        blockers = []
+    elif recommendation == "replan":
+        objective = f"Implement bounded replanning for {reviewed_task} without repeating accepted tasks"
+        required_role = "task_planner"
+        readiness = "ready"
+        blockers = []
+    elif recommendation == "escalate_l3":
+        objective = f"Operator semantic authority review for {reviewed_task}"
+        required_role = "semantic_architecture_agent"
+        readiness = "review_needed"
+        blockers = unresolved or ["independent reviewer requested L3 escalation"]
+    else:
+        return [], metadata
+    if detail:
+        objective = f"{objective}: {detail}"
+    return [
+        {
+            "objective": _bounded_text(objective, text_limit),
+            "source": "report.independent_review",
+            "source_taskpack_id": source_taskpack_id,
+            "source_report_path": source_report_path,
+            "required_role": required_role,
+            "reviewed_task_id": review.get("reviewed_task_id"),
+            "reviewed_attempt_id": review.get("reviewed_attempt_id"),
+            "recommendation": recommendation,
+            "readiness": readiness,
+            "blockers": blockers[:3],
+        }
+    ], metadata
 
 
 def _queue_items_from_projected_pursue_recap(
@@ -223,6 +286,11 @@ def render_follow_up_queue_text(summary, *, next_only=False):
         lines.append(f"projection_warning: {summary['projection_warning']}")
     if summary.get("projection_next_action"):
         lines.append(f"projection_next_action: {summary['projection_next_action']}")
+    if summary.get("independent_review_recommendation"):
+        lines.append(
+            "independent_review_recommendation: "
+            f"{summary['independent_review_recommendation']}"
+        )
     if summary.get("source_report_path"):
         lines.append(f"source_report: {summary['source_report_path']}")
     if summary.get("goal_memory_path"):
@@ -355,6 +423,8 @@ def _append_selected_item_lines(lines, item):
         lines.append(f"selected_source_report: {item['source_report_path']}")
     if item.get("source_command"):
         lines.append(f"selected_source_command: {item['source_command']}")
+    if item.get("required_role"):
+        lines.append(f"selected_required_role: {item['required_role']}")
     result = item.get("source_run_outcome") or item.get("source_result_status")
     if result:
         lines.append(f"selected_result: {result}")

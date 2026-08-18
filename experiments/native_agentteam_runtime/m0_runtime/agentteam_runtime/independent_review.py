@@ -1,0 +1,333 @@
+"""Independent semantic-review contracts and durable controller records."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from copy import deepcopy
+from pathlib import Path
+
+from .decision_ledger import DecisionLedger
+from .decision_runtime import inherited_decision_id
+from .experiment_contract import canonical_json_bytes
+
+
+REVIEW_SCHEMA_VERSION = "independent_semantic_review.v1"
+REVIEW_RECOMMENDATIONS = ("accept", "repair", "replan", "escalate_l3")
+REVIEWER_ROLES = {"reviewer", "code_reviewer"}
+
+
+class IndependentReviewError(RuntimeError):
+    """Raised when a semantic review is not independent or lineage-bound."""
+
+
+def is_independent_reviewer_task(task):
+    return isinstance(task, dict) and task.get("required_role") in REVIEWER_ROLES
+
+
+def build_review_dispatch_contract(task, dependency_result):
+    """Build the compact controller-owned lineage a reviewer must echo."""
+    if not is_independent_reviewer_task(task):
+        return None
+    reviewed_code_state = _reviewed_code_state(dependency_result)
+    return {
+        "schema_version": REVIEW_SCHEMA_VERSION,
+        "recommendation_values": list(REVIEW_RECOMMENDATIONS),
+        "required_output_key": "independent_review",
+        "reviewed_task_id": dependency_result.get("task_id"),
+        "reviewed_attempt_id": dependency_result.get("attempt_id"),
+        "task_or_milestone": (
+            dependency_result.get("milestone_id")
+            or dependency_result.get("task_id")
+        ),
+        "reviewed_code_state": reviewed_code_state,
+        "controller_verification": _controller_verification(dependency_result),
+        "required_fields": [
+            "schema_version",
+            "recommendation",
+            "reviewed_task_id",
+            "reviewed_attempt_id",
+            "task_or_milestone",
+            "reviewed_code_state",
+            "controller_verification",
+            "evidence_references",
+            "rationale",
+            "unresolved_items",
+            "reviewer",
+        ],
+    }
+
+
+def validate_independent_review(
+    review,
+    *,
+    dispatch_contract,
+    reviewer_agent_id,
+    reviewer_role,
+    implementation_agent_id,
+):
+    if not isinstance(review, dict):
+        raise IndependentReviewError("output.independent_review must be an object")
+    required = set(dispatch_contract["required_fields"])
+    if set(review) != required:
+        raise IndependentReviewError(
+            "independent_review fields must be exactly: "
+            + ", ".join(sorted(required))
+        )
+    if review["schema_version"] != REVIEW_SCHEMA_VERSION:
+        raise IndependentReviewError(
+            f"independent_review.schema_version must be {REVIEW_SCHEMA_VERSION}"
+        )
+    recommendation = review["recommendation"]
+    if recommendation not in REVIEW_RECOMMENDATIONS:
+        raise IndependentReviewError("independent_review.recommendation is unsupported")
+    for field in ("reviewed_task_id", "reviewed_attempt_id", "task_or_milestone"):
+        if review[field] != dispatch_contract[field]:
+            raise IndependentReviewError(f"independent_review.{field} differs from dispatch lineage")
+    if review["reviewed_code_state"] != dispatch_contract["reviewed_code_state"]:
+        raise IndependentReviewError(
+            "independent_review.reviewed_code_state differs from controller code state"
+        )
+    if review["controller_verification"] != dispatch_contract["controller_verification"]:
+        raise IndependentReviewError(
+            "independent_review.controller_verification differs from controller evidence"
+        )
+    reviewer = review["reviewer"]
+    if not isinstance(reviewer, dict) or set(reviewer) != {"agent_id", "role"}:
+        raise IndependentReviewError(
+            "independent_review.reviewer must contain exactly agent_id and role"
+        )
+    if reviewer != {"agent_id": reviewer_agent_id, "role": reviewer_role}:
+        raise IndependentReviewError("independent_review.reviewer differs from dispatch identity")
+    if not isinstance(implementation_agent_id, str) or not implementation_agent_id:
+        raise IndependentReviewError("reviewed implementation agent identity is unavailable")
+    if reviewer_agent_id == implementation_agent_id:
+        raise IndependentReviewError("implementation worker cannot review its own result")
+    _require_string(review["rationale"], "independent_review.rationale", 2000)
+    _require_string_list(
+        review["evidence_references"],
+        "independent_review.evidence_references",
+        required=True,
+        limit=64,
+    )
+    _require_string_list(
+        review["unresolved_items"],
+        "independent_review.unresolved_items",
+        required=False,
+        limit=64,
+    )
+    if recommendation == "accept" and review["unresolved_items"]:
+        raise IndependentReviewError("accept recommendation cannot retain unresolved_items")
+    if recommendation == "escalate_l3" and not review["unresolved_items"]:
+        raise IndependentReviewError("escalate_l3 recommendation requires unresolved_items")
+    return deepcopy(review)
+
+
+def publish_independent_review(
+    binding,
+    run_dir,
+    review,
+    *,
+    review_task_id,
+    review_attempt_id,
+    reviewed_parent_decision_id,
+    created_at,
+):
+    """Publish an immutable review report and, when available, its ledger decision."""
+    run_dir = Path(run_dir).resolve()
+    identity_payload = {
+        "review_task_id": review_task_id,
+        "review_attempt_id": review_attempt_id,
+        "review": review,
+    }
+    identity = hashlib.sha256(canonical_json_bytes(identity_payload)).hexdigest()[:24]
+    review_id = "REV-" + identity
+    relative_path = Path("reviews") / f"{identity}.json"
+    artifact_path = run_dir / relative_path
+    artifact = {
+        "schema_version": "independent_semantic_review_record.v1",
+        "review_id": review_id,
+        "review_task_id": review_task_id,
+        "review_attempt_id": review_attempt_id,
+        "created_at": created_at,
+        "review": deepcopy(review),
+    }
+    _publish_idempotent_json(artifact_path, artifact)
+    artifact_sha256 = hashlib.sha256(
+        canonical_json_bytes(artifact) + b"\n"
+    ).hexdigest()
+    result = {
+        "independent_review": deepcopy(review),
+        "independent_review_id": review_id,
+        "independent_review_artifact_path": str(artifact_path),
+        "independent_review_artifact_sha256": artifact_sha256,
+        "independent_review_authorization": review_authorization(
+            review["recommendation"]
+        ),
+    }
+    if binding is None:
+        result["independent_review_persistence"] = "run_artifact"
+        return result
+
+    parent = reviewed_parent_decision_id or inherited_decision_id(
+        binding, review["reviewed_task_id"]
+    )
+    decision_id = "DEC-review-" + identity
+    record = {
+        "schema_version": "decision_record.v1",
+        "decision_id": decision_id,
+        "revision": 1,
+        "decision_kind": "execution",
+        "subject": f"semantic_review:{identity}",
+        "authority_level": "L2",
+        "parent_decision_id": parent,
+        "supersedes_decision_id": None,
+        "statement": (
+            f"Independent review of {review['reviewed_attempt_id']} recommends "
+            f"{review['recommendation']}."
+        ),
+        "selected_option": review["recommendation"],
+        "alternatives": [
+            {
+                "option": option,
+                "rejected_reason": "The independent reviewer selected another recommendation.",
+            }
+            for option in REVIEW_RECOMMENDATIONS
+            if option != review["recommendation"]
+        ],
+        "rationale": review["rationale"],
+        "scope": [
+            f"run:{run_dir.name}",
+            f"task:{review['reviewed_task_id']}",
+            f"attempt:{review['reviewed_attempt_id']}",
+            f"review-task:{review_task_id}",
+        ],
+        "expected_outcome": review_authorization(review["recommendation"])["summary"],
+        "acceptance_refs": list(review["evidence_references"]),
+        "status": "completed",
+        "created_at": created_at,
+        "created_by": review["reviewer"]["agent_id"],
+        "previous_revision_sha256": None,
+    }
+    ledger = DecisionLedger(binding["work_root"])
+    ledger.append_decision(record)
+    artifact_id = "ART-review-" + identity
+    work_root = Path(binding["work_root"]).resolve()
+    try:
+        locator = "path:" + artifact_path.relative_to(work_root).as_posix()
+    except ValueError as exc:
+        raise IndependentReviewError("review artifact is outside decision work root") from exc
+    ledger.append_artifact_link(
+        {
+            "schema_version": "decision_artifact_link.v1",
+            "artifact_id": artifact_id,
+            "decision_id": decision_id,
+            "artifact_kind": "report",
+            "locator": locator,
+            "digest_algorithm": "sha256",
+            "digest": artifact_sha256,
+            "producer": review["reviewer"]["agent_id"],
+            "created_at": created_at,
+        }
+    )
+    result.update(
+        {
+            "independent_review_decision_id": decision_id,
+            "independent_review_artifact_id": artifact_id,
+            "independent_review_parent_decision_id": parent,
+            "independent_review_persistence": "decision_ledger_and_run_artifact",
+        }
+    )
+    return result
+
+
+def review_authorization(recommendation):
+    authorizations = {
+        "accept": {
+            "allowed_next_work": ["integration", "follow_up"],
+            "operator_gate": ["source_merge", "push", "release_activation"],
+            "summary": "Controller may continue integration or bounded follow-up; operator release gates remain.",
+        },
+        "repair": {
+            "allowed_next_work": ["repair_worker"],
+            "operator_gate": ["source_merge", "push", "release_activation"],
+            "summary": "Controller may schedule only bounded repair work.",
+        },
+        "replan": {
+            "allowed_next_work": ["planner", "follow_up_author"],
+            "operator_gate": ["source_merge", "push", "release_activation"],
+            "summary": "Controller may schedule only bounded replanning work.",
+        },
+        "escalate_l3": {
+            "allowed_next_work": [],
+            "operator_gate": ["semantic_architecture", "source_merge", "push", "release_activation"],
+            "summary": "Controller must stop for operator L3 semantic architecture authority.",
+        },
+    }
+    try:
+        return deepcopy(authorizations[recommendation])
+    except KeyError as exc:
+        raise IndependentReviewError("unsupported review recommendation") from exc
+
+
+def _reviewed_code_state(result):
+    commit_sha = (
+        result.get("integration_code_state_commit_sha")
+        or result.get("verified_integration_head_sha")
+        or result.get("code_state_commit_sha")
+    )
+    artifact_id = (
+        result.get("integration_code_state_artifact_id")
+        or result.get("code_state_artifact_id")
+    )
+    if not isinstance(commit_sha, str) or not commit_sha:
+        raise IndependentReviewError("review dependency has no controller-bound code state")
+    return {
+        "commit_sha": commit_sha,
+        "artifact_id": artifact_id,
+        "git_object_format": result.get("git_object_format"),
+    }
+
+
+def _controller_verification(result):
+    return {
+        "status": result.get("integration_verification_status", "not_requested"),
+        "exit_code": result.get("integration_verification_exit_code"),
+        "additions_status": result.get(
+            "integration_verification_additions_status", "not_requested"
+        ),
+        "evidence_status": result.get("evidence_status"),
+        "acceptance_decision_id": result.get("acceptance_decision_id"),
+    }
+
+
+def _require_string(value, field, limit):
+    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+        raise IndependentReviewError(f"{field} must be a non-empty string up to {limit} characters")
+
+
+def _require_string_list(value, field, *, required, limit):
+    if not isinstance(value, list) or len(value) > limit:
+        raise IndependentReviewError(f"{field} must be a list with at most {limit} entries")
+    if required and not value:
+        raise IndependentReviewError(f"{field} must be non-empty")
+    if not all(isinstance(item, str) and item.strip() and len(item) <= 500 for item in value):
+        raise IndependentReviewError(f"{field} entries must be non-empty compact strings")
+    if len(set(value)) != len(value):
+        raise IndependentReviewError(f"{field} entries must be unique")
+
+
+def _publish_idempotent_json(path, value):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n"
+    if path.exists():
+        if path.is_symlink() or not path.is_file() or path.read_text(encoding="utf-8") != encoded:
+            raise IndependentReviewError("review artifact conflicts with existing state")
+        return
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(encoded)
+        handle.flush()
+        os.fsync(handle.fileno())
