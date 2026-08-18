@@ -11,8 +11,10 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import re
-from pathlib import PurePosixPath
+import stat
+from pathlib import Path, PurePosixPath
 
 from .experiment_contract import canonical_json_bytes
 
@@ -305,6 +307,78 @@ def validate_review_context_binding(
         context,
         expected_final_integration_commit=final_integration_commit,
         expected_context_sha256=context_sha256,
+    )
+
+
+def publish_review_context(run_dir, context):
+    """Publish a validated context under its controller-owned digest."""
+    context = validate_review_context(context)
+    path = (
+        Path(run_dir)
+        / "review-contexts"
+        / f"{context['context_sha256']}.json"
+    )
+    content = canonical_json_bytes(context) + b"\n"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        metadata = path.lstat()
+        if (
+            stat.S_ISLNK(metadata.st_mode)
+            or not stat.S_ISREG(metadata.st_mode)
+            or metadata.st_nlink != 1
+            or path.read_bytes() != content
+        ):
+            raise ReviewContextError(
+                "review context artifact conflicts with existing state"
+            )
+    else:
+        descriptor = os.open(
+            path,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+        )
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+    return {
+        "review_context_schema_version": context["schema_version"],
+        "review_context_path": str(path.resolve()),
+        "review_context_sha256": context["context_sha256"],
+        "review_context_final_integration_commit": context[
+            "final_integration_commit"
+        ],
+    }
+
+
+def load_review_context_binding(
+    path,
+    *,
+    final_integration_commit,
+    context_sha256,
+):
+    """Load an immutable regular file and validate its dispatch binding."""
+    path = Path(path)
+    try:
+        metadata = path.lstat()
+    except OSError as exc:
+        raise ReviewContextError("review context artifact is unavailable") from exc
+    if (
+        stat.S_ISLNK(metadata.st_mode)
+        or not stat.S_ISREG(metadata.st_mode)
+        or metadata.st_nlink != 1
+    ):
+        raise ReviewContextError(
+            "review context artifact must be one regular non-linked file"
+        )
+    try:
+        context = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ReviewContextError("review context artifact is invalid JSON") from exc
+    return validate_review_context_binding(
+        context,
+        final_integration_commit=final_integration_commit,
+        context_sha256=context_sha256,
     )
 
 

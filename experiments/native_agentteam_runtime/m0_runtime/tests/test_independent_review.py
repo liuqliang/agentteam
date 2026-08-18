@@ -20,8 +20,10 @@ from agentteam_runtime.independent_review import (
     build_review_dispatch_contract,
     classify_independent_review_attempt,
     publish_independent_review,
+    validate_review_dispatch_context,
     validate_independent_review,
 )
+from agentteam_runtime.mailbox_worker import FileMailboxWorker
 from agentteam_runtime.taskpack import (
     TaskpackValidationError,
     _validate_independent_review_tasks,
@@ -270,6 +272,45 @@ class IndependentReviewTests(unittest.TestCase):
             agent_pool_path = root / "agent_pool.json"
             backlog_path = root / "backlog.json"
             output_dir = root / "run"
+            repo = root / "repo"
+            _init_repo(repo)
+            base_commit = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=repo,
+                check=True,
+                stdout=subprocess.PIPE,
+                text=True,
+            ).stdout.strip()
+            (repo / "a.py").write_text("A = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "a.py"], cwd=repo, check=True)
+            subprocess.run(
+                ["git", "commit", "-m", "task a"],
+                cwd=repo,
+                check=True,
+                stdout=subprocess.PIPE,
+            )
+            first_commit = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=repo,
+                check=True,
+                stdout=subprocess.PIPE,
+                text=True,
+            ).stdout.strip()
+            (repo / "b.py").write_text("B = 2\n", encoding="utf-8")
+            subprocess.run(["git", "add", "b.py"], cwd=repo, check=True)
+            subprocess.run(
+                ["git", "commit", "-m", "task b"],
+                cwd=repo,
+                check=True,
+                stdout=subprocess.PIPE,
+            )
+            final_commit = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=repo,
+                check=True,
+                stdout=subprocess.PIPE,
+                text=True,
+            ).stdout.strip()
             agent_pool_path.write_text(
                 json.dumps(
                     {
@@ -324,19 +365,26 @@ class IndependentReviewTests(unittest.TestCase):
                 backlog_path,
                 output_dir,
                 clock=FixedClock(),
+                project_root=repo,
                 max_inflight=1,
                 max_attempts=1,
             )
-            first = _implementation_result(
-                "TASK-IMPLEMENT-A",
-                agent_id="agent-implementation-a",
-                commit_character="a",
-            )
-            second = _implementation_result(
-                "TASK-IMPLEMENT-B",
-                agent_id="agent-implementation-b",
-                commit_character="b",
-            )
+            first = {
+                **_implementation_result(
+                    "TASK-IMPLEMENT-A",
+                    agent_id="agent-implementation-a",
+                ),
+                "integration_base_sha": base_commit,
+                "integration_code_state_commit_sha": first_commit,
+            }
+            second = {
+                **_implementation_result(
+                    "TASK-IMPLEMENT-B",
+                    agent_id="agent-implementation-b",
+                ),
+                "integration_base_sha": first_commit,
+                "integration_code_state_commit_sha": final_commit,
+            }
             scheduler.state["steps"].extend(
                 [
                     {
@@ -363,7 +411,10 @@ class IndependentReviewTests(unittest.TestCase):
                 contract["reviewed_task_ids"],
                 ["TASK-IMPLEMENT-A", "TASK-IMPLEMENT-B"],
             )
-            self.assertEqual(contract["reviewed_code_state"]["commit_sha"], "b" * 40)
+            self.assertEqual(
+                contract["reviewed_code_state"]["commit_sha"],
+                final_commit,
+            )
 
             inflight = scheduler.state["inflight_attempts"][0]
             runtime_result = {
@@ -398,6 +449,264 @@ class IndependentReviewTests(unittest.TestCase):
                 [first["attempt_id"], second["attempt_id"]],
             )
             self.assertEqual(result["independent_review_persistence"], "run_artifact")
+
+    def test_scheduler_publishes_package_bound_to_final_milestone_head(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            output_dir = root / "run"
+            output_dir.mkdir()
+            _init_repo(repo)
+            base_commit = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=repo,
+                check=True,
+                stdout=subprocess.PIPE,
+                text=True,
+            ).stdout.strip()
+            (repo / "src").mkdir()
+            (repo / "src" / "a.py").write_text("VALUE = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "src/a.py"], cwd=repo, check=True)
+            subprocess.run(
+                ["git", "commit", "-m", "task a"],
+                cwd=repo,
+                check=True,
+                stdout=subprocess.PIPE,
+            )
+            first_commit = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=repo,
+                check=True,
+                stdout=subprocess.PIPE,
+                text=True,
+            ).stdout.strip()
+            (repo / "src" / "b.py").write_text("VALUE = 2\n", encoding="utf-8")
+            subprocess.run(["git", "add", "src/b.py"], cwd=repo, check=True)
+            subprocess.run(
+                ["git", "commit", "-m", "task b"],
+                cwd=repo,
+                check=True,
+                stdout=subprocess.PIPE,
+            )
+            final_commit = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=repo,
+                check=True,
+                stdout=subprocess.PIPE,
+                text=True,
+            ).stdout.strip()
+
+            first = {
+                **_implementation_result("TASK-A", agent_id="agent-a"),
+                "integration_base_sha": base_commit,
+                "integration_code_state_commit_sha": first_commit,
+                "evidence_path": str(output_dir / "evidence-a.json"),
+                "evidence_sha256": "1" * 64,
+                "evidence_artifact_id": "ART-EVIDENCE-A",
+            }
+            second = {
+                **_implementation_result("TASK-B", agent_id="agent-b"),
+                "integration_base_sha": first_commit,
+                "integration_code_state_commit_sha": final_commit,
+                "evidence_path": str(output_dir / "evidence-b.json"),
+                "evidence_sha256": "2" * 64,
+                "evidence_artifact_id": "ART-EVIDENCE-B",
+            }
+            review_task = {
+                "task_id": "TASK-REVIEW-M0",
+                "milestone_id": "M0",
+                "required_role": "reviewer",
+                "review_scope": "milestone",
+                "depends_on": ["TASK-A", "TASK-B"],
+            }
+            implementation_tasks = [
+                {
+                    "task_id": task_id,
+                    "required_role": "implementation_worker",
+                    "objective": f"Implement {task_id}.",
+                    "required_deliverables": [f"deliverable_{task_id}"],
+                    "read_scope": ["src"],
+                    "write_scope": ["src"],
+                }
+                for task_id in ("TASK-A", "TASK-B")
+            ]
+            scheduler = TwoPhaseFileScheduler.__new__(TwoPhaseFileScheduler)
+            scheduler.project_root = repo
+            scheduler.output_dir = output_dir
+            scheduler.integration_verification_command = [
+                "python3",
+                "-m",
+                "unittest",
+            ]
+            scheduler.state = {
+                "integration_baseline": {
+                    "integration_baseline_worktree_path": str(repo),
+                    "integration_baseline_head_sha": final_commit,
+                },
+                "backlog": {
+                    "items": [*implementation_tasks, review_task],
+                },
+                "steps": [
+                    {"task_id": "TASK-A", "result": first},
+                    {"task_id": "TASK-B", "result": second},
+                ],
+            }
+
+            contract = scheduler._review_dispatch_contract(review_task)
+            repeated = scheduler._review_dispatch_contract(review_task)
+
+            self.assertEqual(contract, repeated)
+            self.assertEqual(
+                contract["review_context_final_integration_commit"],
+                final_commit,
+            )
+            context = validate_review_dispatch_context(contract)
+            self.assertEqual(context["base_commit"], base_commit)
+            self.assertEqual(context["final_integration_commit"], final_commit)
+            self.assertEqual(
+                [item["path"] for item in context["changed_files"]],
+                ["src/a.py", "src/b.py"],
+            )
+            self.assertEqual(context["summary"]["reviewed_task_count"], 2)
+            self.assertEqual(context["summary"]["verification_count"], 2)
+            self.assertLessEqual(
+                context["summary"]["total_excerpt_chars"],
+                context["limits"]["max_total_excerpt_chars"],
+            )
+
+    def test_mailbox_rejects_tampered_v2_package_before_adapter_launch(self):
+        class CountingAdapter:
+            def __init__(self):
+                self.calls = 0
+
+            def run(self, message, worktree_path=None):
+                self.calls += 1
+                return {
+                    "result_status": "completed",
+                    "changed_files": [],
+                    "output": {},
+                }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            run_dir = root / "run"
+            _init_repo(repo)
+            commit = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=repo,
+                check=True,
+                stdout=subprocess.PIPE,
+                text=True,
+            ).stdout.strip()
+            from agentteam_runtime.review_context import (
+                build_review_context,
+                publish_review_context,
+            )
+
+            context = build_review_context(
+                milestone_id="M0",
+                base_commit=commit,
+                final_integration_commit=commit,
+                reviewed_tasks=[
+                    {
+                        "task_id": "TASK-A",
+                        "attempt_id": "ATTEMPT-A",
+                        "objective": "Implement task A.",
+                        "acceptance_criteria": [],
+                        "read_scope": ["."],
+                        "write_scope": ["src"],
+                    }
+                ],
+                changed_files=[],
+                controller_verifications=[
+                    {
+                        "task_id": "TASK-A",
+                        "attempt_id": "ATTEMPT-A",
+                        "commands": [],
+                        "status": "passed",
+                        "exit_code": 0,
+                    }
+                ],
+            )
+            binding = publish_review_context(run_dir, context)
+            contract = build_review_dispatch_contract(
+                {
+                    "task_id": "TASK-REVIEW",
+                    "milestone_id": "M0",
+                    "required_role": "reviewer",
+                    "review_scope": "milestone",
+                },
+                [
+                    {
+                        **_implementation_result("TASK-A"),
+                        "integration_code_state_commit_sha": commit,
+                    }
+                ],
+                review_context_binding=binding,
+            )
+            context_path = Path(contract["review_context_path"])
+            tampered = json.loads(context_path.read_text(encoding="utf-8"))
+            tampered["milestone_id"] = "TAMPERED"
+            context_path.write_text(json.dumps(tampered), encoding="utf-8")
+
+            pool_path = root / "agent_pool.json"
+            pool_path.write_text(
+                json.dumps(
+                    {
+                        "scheduler_agent_id": "agent-scheduler",
+                        "agents": [
+                            {
+                                "agent_id": "agent-reviewer",
+                                "role": "reviewer",
+                                "status": "idle",
+                                "inbox_path": "mailboxes/agent-reviewer/inbox.jsonl",
+                                "outbox_path": "mailboxes/agent-reviewer/outbox.jsonl",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            inbox = run_dir / "mailboxes" / "agent-reviewer" / "inbox.jsonl"
+            inbox.parent.mkdir(parents=True)
+            message = {
+                "message_id": "MSG-REVIEW",
+                "from_agent": "agent-scheduler",
+                "to_agent": "agent-reviewer",
+                "message_type": "dispatch_task",
+                "correlation_id": "TASK-REVIEW:ATTEMPT-001",
+                "created_at": "2026-08-18T03:00:00Z",
+                "lease_expires_at": "2026-08-18T03:15:00Z",
+                "payload": {
+                    "task_id": "TASK-REVIEW",
+                    "attempt_id": "ATTEMPT-001",
+                    "lease_id": "LEASE-001",
+                    "worktree_path": str(repo),
+                    "expected_output_artifacts": [],
+                    "independent_review_contract": contract,
+                },
+            }
+            inbox.write_text(json.dumps(message) + "\n", encoding="utf-8")
+            adapter = CountingAdapter()
+            worker = FileMailboxWorker(
+                pool_path,
+                run_dir,
+                "agent-reviewer",
+                runtime_adapter=adapter,
+                clock=FixedClock(),
+            )
+
+            result = worker.poll_once()
+
+            self.assertEqual(result["result_status"], "failed")
+            self.assertEqual(adapter.calls, 0)
+            outbox = run_dir / "mailboxes" / "agent-reviewer" / "outbox.jsonl"
+            payload = json.loads(outbox.read_text(encoding="utf-8"))["payload"]
+            self.assertEqual(
+                payload["output"]["error"],
+                "review_context_binding_failed",
+            )
 
     def test_review_runtime_envelope_is_read_only_and_not_implementation_shaped(self):
         matched = {

@@ -15,6 +15,10 @@ from pathlib import Path
 from .m0_runtime import CodexRuntimeAdapter, FakeRuntimeAdapter, SystemClock
 from .model_routing import validate_model_route
 from .model_context_budget import replace_codex_context_policy_arguments
+from .independent_review import (
+    IndependentReviewError,
+    validate_review_dispatch_context,
+)
 
 
 IDLE_HEARTBEAT_MIN_INTERVAL_SECONDS = 15
@@ -257,7 +261,13 @@ class FileMailboxWorker:
             runtime_message = message
             runtime_result = replay["runtime_result"]
         else:
+            runtime_message = message
             try:
+                validate_review_dispatch_context(
+                    message.get("payload", {}).get(
+                        "independent_review_contract"
+                    )
+                )
                 coordinator = ProviderSessionCoordinator(
                     message.get("payload", {}).get("provider_session_state_root")
                 )
@@ -272,8 +282,17 @@ class FileMailboxWorker:
                         worktree_path=worktree_path,
                         progress_callback=progress_callback,
                     )
+            except IndependentReviewError as exc:
+                runtime_result = {
+                    "result_status": "failed",
+                    "changed_files": [],
+                    "output": {
+                        "adapter": "mailbox",
+                        "error": "review_context_binding_failed",
+                        "reason": str(exc),
+                    },
+                }
             except ProviderSessionProjectBindingError as exc:
-                runtime_message = message
                 runtime_result = {
                     "result_status": "failed",
                     "changed_files": [],

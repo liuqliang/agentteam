@@ -74,6 +74,11 @@ from .independent_review import (
     publish_independent_review,
     validate_independent_review,
 )
+from .review_context import (
+    ReviewContextError,
+    build_review_context,
+    publish_review_context,
+)
 from .experiment_controller import (
     ExperimentControllerIntegrityError,
     load_experiment_controller,
@@ -988,16 +993,38 @@ class TwoPhaseFileScheduler:
             attempt_id,
             compact_worker_view=(self.experiment_runtime_context is None),
         )
+        review_dispatch_contract = self._review_dispatch_contract(task)
         provider_io_fields = {}
         if self.experiment_runtime_context is not None:
+            review_context_fields = (
+                {
+                    "review_context_path": review_dispatch_contract[
+                        "review_context_path"
+                    ]
+                }
+                if isinstance(review_dispatch_contract, dict)
+                and review_dispatch_contract.get("review_context_path")
+                else {}
+            )
             provider_io_fields = self._stage_experiment_provider_io(
                 worktree_path,
                 attempt_id,
                 {
                     **role_context_fields,
                     **repo_context_fields,
+                    **review_context_fields,
                 },
             )
+            if review_context_fields:
+                review_dispatch_contract = {
+                    **review_dispatch_contract,
+                    "review_context_artifact_path": review_dispatch_contract[
+                        "review_context_path"
+                    ],
+                    "review_context_path": provider_io_fields[
+                        "review_context_path"
+                    ],
+                }
             invocation_context = self._register_experiment_attempt_launch(
                 invocation_context,
                 worktree_path=worktree_path,
@@ -1013,7 +1040,6 @@ class TwoPhaseFileScheduler:
             worktree_path,
             task.get("expected_output_artifacts", []),
         )
-        review_dispatch_contract = self._review_dispatch_contract(task)
         message = {
             "message_id": message_id,
             "from_agent": agent_pool["scheduler_agent_id"],
@@ -2264,6 +2290,7 @@ class TwoPhaseFileScheduler:
         for field, filename in (
             ("role_context_path", "role-context.json"),
             ("repo_context_path", "repo-context.json"),
+            ("review_context_path", "review-context.json"),
         ):
             source_value = context_fields.get(field)
             if not source_value:
@@ -3033,7 +3060,131 @@ class TwoPhaseFileScheduler:
             if task.get("review_scope") == "milestone"
             else dependency_results[0]
         )
-        return build_review_dispatch_contract(task, dependency_payload)
+        review_context_binding = None
+        if task.get("review_scope") == "milestone":
+            if getattr(self, "project_root", None) is None:
+                raise IndependentReviewError(
+                    "milestone reviewer requires an integrated project root"
+                )
+            review_context_binding = self._publish_milestone_review_context(
+                task,
+                dependency_results,
+            )
+        return build_review_dispatch_contract(
+            task,
+            dependency_payload,
+            review_context_binding=review_context_binding,
+        )
+
+    def _publish_milestone_review_context(self, review_task, dependency_results):
+        repository = Path(
+            self.state.get("integration_baseline", {}).get(
+                "integration_baseline_worktree_path"
+            )
+            or self.project_root
+        )
+        final_commit = _result_code_state_commit(dependency_results[-1])
+        if not final_commit:
+            raise IndependentReviewError(
+                "milestone review dependency has no final integration commit"
+            )
+        git_object_format = _git_output(
+            repository,
+            "rev-parse",
+            "--show-object-format",
+        )
+        actual_head = _git_output(repository, "rev-parse", "HEAD")
+        if actual_head != final_commit:
+            raise IndependentReviewError(
+                "milestone review final integration commit differs from integration HEAD"
+            )
+        base_commit = _milestone_base_commit(repository, dependency_results)
+        ancestor = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repository),
+                "merge-base",
+                "--is-ancestor",
+                base_commit,
+                final_commit,
+            ],
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        if ancestor.returncode != 0:
+            raise IndependentReviewError(
+                "milestone review base commit is not an ancestor of final integration HEAD"
+            )
+        task_by_id = {
+            item["task_id"]: item
+            for item in self.state.get("backlog", {}).get("items", [])
+            if isinstance(item, dict) and item.get("task_id")
+        }
+        reviewed_tasks = []
+        for result in dependency_results:
+            task = task_by_id.get(result.get("task_id"), {})
+            reviewed_tasks.append(
+                {
+                    "task_id": result.get("task_id"),
+                    "attempt_id": result.get("attempt_id"),
+                    "objective": task.get("objective") or result.get("task_id"),
+                    "acceptance_criteria": task.get(
+                        "acceptance_criteria",
+                        task.get("required_deliverables", []),
+                    ),
+                    "read_scope": task.get("read_scope", []),
+                    "write_scope": task.get("write_scope", []),
+                }
+            )
+        verifications = [
+            _review_context_verification(
+                result,
+                primary_command=getattr(
+                    self,
+                    "integration_verification_command",
+                    None,
+                ),
+            )
+            for result in dependency_results
+        ]
+        decisions = [
+            result["acceptance_decision_id"]
+            for result in dependency_results
+            if result.get("acceptance_decision_id")
+        ]
+        unresolved = _review_context_unresolved_references(dependency_results)
+        artifacts = _review_context_artifact_references(
+            dependency_results,
+            task_by_id=task_by_id,
+        )
+        try:
+            context = build_review_context(
+                milestone_id=(
+                    review_task.get("milestone_id")
+                    or dependency_results[-1].get("milestone_id")
+                    or review_task["task_id"]
+                ),
+                base_commit=base_commit,
+                final_integration_commit=final_commit,
+                git_object_format=git_object_format,
+                reviewed_tasks=reviewed_tasks,
+                changed_files=_review_context_changed_files(
+                    repository,
+                    base_commit,
+                    final_commit,
+                ),
+                controller_verifications=verifications,
+                decision_references=decisions,
+                unresolved_item_references=unresolved,
+                artifact_references=artifacts,
+            )
+            return publish_review_context(self.output_dir, context)
+        except (OSError, subprocess.SubprocessError, ReviewContextError) as exc:
+            raise IndependentReviewError(
+                f"milestone review context construction failed: {exc}"
+            ) from exc
 
     def _review_dependency_result(self, task):
         candidates = self._review_dependency_results(task)
@@ -3080,12 +3231,7 @@ class TwoPhaseFileScheduler:
 
     def _process_independent_review(self, task, inflight, runtime_result):
         dependency_results = self._review_dependency_results(task)
-        dependency_payload = (
-            dependency_results
-            if task.get("review_scope") == "milestone"
-            else dependency_results[0]
-        )
-        contract = build_review_dispatch_contract(task, dependency_payload)
+        contract = self._review_dispatch_contract(task)
         review = validate_independent_review(
             runtime_result.get("output", {}).get("independent_review"),
             dispatch_contract=contract,
@@ -3974,6 +4120,287 @@ class TwoPhaseFileScheduler:
 
     def _run_stop_status_is_terminal(self):
         return self.state.get("scheduler_status") in _STOP_SCHEDULER_STATUSES
+
+
+def _result_code_state_commit(result):
+    return (
+        result.get("integration_code_state_commit_sha")
+        or result.get("verified_integration_head_sha")
+        or result.get("integration_baseline_commit_sha")
+        or result.get("code_state_commit_sha")
+    )
+
+
+def _milestone_base_commit(repository, dependency_results):
+    first = dependency_results[0]
+    base_commit = first.get("integration_base_sha")
+    if base_commit:
+        return base_commit
+    first_commit = _result_code_state_commit(first)
+    if not first_commit:
+        raise IndependentReviewError(
+            "milestone review dependency has no base code-state lineage"
+        )
+    parent = subprocess.run(
+        ["git", "-C", str(repository), "rev-parse", f"{first_commit}^"],
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    return parent.stdout.strip() if parent.returncode == 0 else first_commit
+
+
+def _review_context_verification(result, *, primary_command):
+    commands = []
+    if isinstance(primary_command, (list, tuple)) and primary_command:
+        commands.append(list(primary_command))
+    for addition in result.get("integration_verification_additions", []):
+        if isinstance(addition, dict) and isinstance(addition.get("command"), list):
+            commands.append(list(addition["command"]))
+    return {
+        "task_id": result.get("task_id"),
+        "attempt_id": result.get("attempt_id"),
+        "commands": commands,
+        "status": result.get("integration_verification_status", "not_requested"),
+        "exit_code": result.get("integration_verification_exit_code"),
+        "evidence_status": result.get("evidence_status"),
+        "artifact_path": result.get("evidence_path"),
+        "artifact_sha256": result.get("evidence_sha256"),
+    }
+
+
+def _review_context_unresolved_references(dependency_results):
+    references = []
+    for result in dependency_results:
+        for field in ("missing_evidence", "semantic_review_reasons"):
+            for item in result.get(field, []):
+                compact = item[:500] if isinstance(item, str) else None
+                if compact and compact not in references:
+                    references.append(compact)
+    return references
+
+
+def _review_context_artifact_references(dependency_results, *, task_by_id):
+    references = []
+    seen = set()
+
+    def append(reference, path=None, sha256=None):
+        if not isinstance(reference, str) or not reference or reference in seen:
+            return
+        seen.add(reference)
+        references.append(
+            {
+                "reference": reference[:500],
+                "artifact_path": path if isinstance(path, str) and path else None,
+                "sha256": sha256 if isinstance(sha256, str) and sha256 else None,
+            }
+        )
+
+    for result in dependency_results:
+        append(
+            result.get("evidence_artifact_id"),
+            result.get("evidence_path"),
+            result.get("evidence_sha256"),
+        )
+        append(result.get("integration_code_state_artifact_id"))
+        task = task_by_id.get(result.get("task_id"), {})
+        source_report_path = task.get("source_report_path")
+        if isinstance(source_report_path, str) and source_report_path:
+            append(
+                f"source_report:{result.get('task_id')}",
+                source_report_path,
+            )
+        for artifact in result.get("runtime_artifacts", []):
+            if isinstance(artifact, dict):
+                append(
+                    f"runtime:{artifact.get('task_id')}:{artifact.get('artifact_path')}",
+                    artifact.get("artifact_path"),
+                    artifact.get("sha256"),
+                )
+    return references
+
+
+def _review_context_changed_files(repository, base_commit, final_commit):
+    paths = _git_nul_paths(
+        repository,
+        "diff",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        base_commit,
+        final_commit,
+    )
+    added = set(
+        _git_nul_paths(
+            repository,
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--diff-filter=A",
+            base_commit,
+            final_commit,
+        )
+    )
+    deleted = set(
+        _git_nul_paths(
+            repository,
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--diff-filter=D",
+            base_commit,
+            final_commit,
+        )
+    )
+    statistics = _git_numstat(repository, base_commit, final_commit)
+    changed_files = []
+    for path in paths:
+        additions, deletions = statistics.get(path, (None, None))
+        is_deleted = path in deleted
+        excerpt, clipped = _git_diff_excerpt(
+            repository,
+            base_commit,
+            final_commit,
+            path,
+            limit=2_001,
+        )
+        changed_files.append(
+            {
+                "path": path,
+                "status": (
+                    "added" if path in added else "deleted" if is_deleted else "modified"
+                ),
+                "additions": additions,
+                "deletions": deletions,
+                "source_sha256": (
+                    None
+                    if is_deleted
+                    else _git_blob_sha256(repository, final_commit, path)
+                ),
+                "size_bytes": (
+                    None
+                    if is_deleted
+                    else int(
+                        _git_output(
+                            repository,
+                            "cat-file",
+                            "-s",
+                            f"{final_commit}:{path}",
+                        )
+                    )
+                ),
+                "excerpt": excerpt,
+                "omitted_chars": 1 if clipped else 0,
+            }
+        )
+    return changed_files
+
+
+def _git_numstat(repository, base_commit, final_commit):
+    raw = _git_bytes(
+        repository,
+        "diff",
+        "--numstat",
+        "-z",
+        "--no-renames",
+        base_commit,
+        final_commit,
+    )
+    result = {}
+    for record in raw.rstrip(b"\0").split(b"\0") if raw else []:
+        additions, deletions, path = record.split(b"\t", 2)
+        result[path.decode("utf-8")] = (
+            int(additions) if additions.isdigit() else None,
+            int(deletions) if deletions.isdigit() else None,
+        )
+    return result
+
+
+def _git_nul_paths(repository, *arguments):
+    raw = _git_bytes(repository, *arguments)
+    return [
+        item.decode("utf-8")
+        for item in raw.rstrip(b"\0").split(b"\0")
+        if item
+    ]
+
+
+def _git_output(repository, *arguments):
+    return _git_bytes(repository, *arguments).decode("utf-8").strip()
+
+
+def _git_bytes(repository, *arguments):
+    completed = subprocess.run(
+        ["git", "-C", str(repository), *arguments],
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    return completed.stdout
+
+
+def _git_diff_excerpt(repository, base_commit, final_commit, path, *, limit):
+    process = subprocess.Popen(
+        [
+            "git",
+            "-C",
+            str(repository),
+            "diff",
+            "--no-ext-diff",
+            "--no-color",
+            "--unified=1",
+            base_commit,
+            final_commit,
+            "--",
+            path,
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    raw = process.stdout.read(limit + 1)
+    process.stdout.close()
+    clipped = len(raw) > limit
+    if clipped:
+        process.kill()
+    stderr = process.stderr.read()
+    process.stderr.close()
+    return_code = process.wait()
+    if not clipped and return_code != 0:
+        raise subprocess.CalledProcessError(
+            return_code,
+            process.args,
+            output=raw,
+            stderr=stderr,
+        )
+    return raw[:limit].decode("utf-8", errors="replace"), clipped
+
+
+def _git_blob_sha256(repository, commit, path):
+    process = subprocess.Popen(
+        ["git", "-C", str(repository), "show", f"{commit}:{path}"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    digest = hashlib.sha256()
+    while True:
+        chunk = process.stdout.read(65_536)
+        if not chunk:
+            break
+        digest.update(chunk)
+    process.stdout.close()
+    stderr = process.stderr.read()
+    process.stderr.close()
+    return_code = process.wait()
+    if return_code != 0:
+        raise subprocess.CalledProcessError(
+            return_code,
+            process.args,
+            stderr=stderr,
+        )
+    return digest.hexdigest()
 
 
 def run_two_phase_scheduler_loop(*args, max_ticks=100, poll_interval_seconds=0.02, **kwargs):

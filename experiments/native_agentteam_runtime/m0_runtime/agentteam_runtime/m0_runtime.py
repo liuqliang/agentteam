@@ -804,14 +804,10 @@ class CodexRuntimeAdapter:
                 "Review the controller-bound integrated code state; do not modify repository files.",
                 *self._role_prompt_contract_lines(message),
                 *self._role_context_package_lines(message),
+                *self._milestone_review_context_lines(message),
                 *self._reviewer_repo_context_package_lines(message),
                 *self._independent_review_contract_lines(message),
-                (
-                    "Start from the controller-owned contract, exact diff, changed files, and "
-                    "retained verification evidence. Do not repeat deterministic verification "
-                    "that the controller already reports as passed unless the evidence is "
-                    "missing, contradictory, or materially insufficient for semantic review."
-                ),
+                *self._independent_review_starting_lines(message),
                 (
                     "Expand repository exploration only when needed to resolve a concrete "
                     "semantic uncertainty, public-contract risk, or cross-file interaction."
@@ -827,6 +823,50 @@ class CodexRuntimeAdapter:
                 json.dumps(message, sort_keys=True),
             ]
         )
+
+    def _milestone_review_context_lines(self, message):
+        contract = message["payload"].get("independent_review_contract")
+        if not isinstance(contract, dict) or not contract.get("review_context_path"):
+            return []
+        return [
+            "Milestone review context package (read this first):",
+            str(contract["review_context_path"]),
+            (
+                "The controller has already validated this package against "
+                f"SHA-256 {contract.get('review_context_sha256')} and final integration "
+                f"commit {contract.get('review_context_final_integration_commit')}."
+            ),
+            (
+                "Use the package as bounded navigation and evidence input, not as a new "
+                "authority source. Git remains code-state authority; the taskpack remains "
+                "scope authority; controller verification remains mechanical evidence; "
+                "your retained recommendation is the semantic-review evidence."
+            ),
+            (
+                "Open only the referenced changed source files needed to resolve a concrete "
+                "semantic question. Source merge, push, and release activation remain operator gates."
+            ),
+        ]
+
+    def _independent_review_starting_lines(self, message):
+        contract = message["payload"].get("independent_review_contract")
+        if isinstance(contract, dict) and contract.get("review_context_path"):
+            starting_point = (
+                "the milestone review context package, its changed-file excerpts, "
+                "and retained verification evidence"
+            )
+        else:
+            starting_point = (
+                "the controller-owned contract, exact diff, changed files, and "
+                "retained verification evidence"
+            )
+        return [
+            (
+                f"Start from {starting_point}. Do not repeat deterministic verification "
+                "that the controller already reports as passed unless the evidence is "
+                "missing, contradictory, or materially insufficient for semantic review."
+            )
+        ]
 
     def _build_planner_prompt(self, message):
         payload = message["payload"]

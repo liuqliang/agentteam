@@ -952,6 +952,10 @@ class AdaptersMixin:
                 "repo_context_path": "reviewer-view.json",
                 "independent_review_contract": {
                     "schema_version": "independent_semantic_review.v2",
+                    "review_context_schema_version": "milestone_review_context.v1",
+                    "review_context_path": "/tmp/run/review-contexts/context.json",
+                    "review_context_sha256": "a" * 64,
+                    "review_context_final_integration_commit": "b" * 40,
                     "required_fields": ["schema_version", "recommendation"],
                     "recommendation_values": [
                         "accept",
@@ -966,6 +970,10 @@ class AdaptersMixin:
         prompt = CodexRuntimeAdapter(command=["codex", "exec"])._build_prompt(message)
 
         self.assertIn("AgentTeam independent semantic reviewer", prompt)
+        self.assertIn("read this first", prompt)
+        self.assertIn("Git remains code-state authority", prompt)
+        self.assertIn("taskpack remains scope authority", prompt)
+        self.assertIn("release activation remain operator gates", prompt)
         self.assertIn("Do not repeat deterministic verification", prompt)
         self.assertIn("Expand repository exploration only when needed", prompt)
         self.assertIn("Optional reviewer repo-context locator", prompt)
@@ -973,6 +981,18 @@ class AdaptersMixin:
         self.assertNotIn("Read repo_context_path before selecting implementation files", prompt)
         self.assertNotIn("verification_additions", prompt)
         self.assertNotIn("operator_summary", prompt)
+
+        task_message = deepcopy(message)
+        task_message["payload"]["independent_review_contract"] = {
+            "schema_version": "independent_semantic_review.v1",
+            "required_fields": ["schema_version", "recommendation"],
+            "recommendation_values": ["accept", "repair", "replan", "escalate_l3"],
+        }
+        task_prompt = CodexRuntimeAdapter(command=["codex", "exec"])._build_prompt(
+            task_message
+        )
+        self.assertIn("Start from the controller-owned contract, exact diff", task_prompt)
+        self.assertNotIn("Milestone review context package (read this first)", task_prompt)
 
 
     def test_codex_runtime_adapter_includes_evidence_policy_contract(self):

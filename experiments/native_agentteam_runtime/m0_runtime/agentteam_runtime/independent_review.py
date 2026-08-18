@@ -11,6 +11,11 @@ from pathlib import Path
 from .decision_ledger import DecisionLedger
 from .decision_runtime import inherited_decision_id
 from .experiment_contract import canonical_json_bytes
+from .review_context import (
+    REVIEW_CONTEXT_SCHEMA_VERSION,
+    ReviewContextError,
+    load_review_context_binding,
+)
 
 
 REVIEW_SCHEMA_VERSION = "independent_semantic_review.v1"
@@ -73,7 +78,12 @@ def classify_independent_review_attempt(runtime_result, diff_audit=None):
     }
 
 
-def build_review_dispatch_contract(task, dependency_result):
+def build_review_dispatch_contract(
+    task,
+    dependency_result,
+    *,
+    review_context_binding=None,
+):
     """Build the compact controller-owned lineage a reviewer must echo."""
     if not is_independent_reviewer_task(task):
         return None
@@ -84,7 +94,7 @@ def build_review_dispatch_contract(task, dependency_result):
                 "milestone reviewer has no completed implementation dependencies"
             )
         final_result = dependency_results[-1]
-        return {
+        contract = {
             "schema_version": MILESTONE_REVIEW_SCHEMA_VERSION,
             "review_scope": MILESTONE_REVIEW_SCOPE,
             "recommendation_values": list(REVIEW_RECOMMENDATIONS),
@@ -120,6 +130,14 @@ def build_review_dispatch_contract(task, dependency_result):
                 "reviewer",
             ],
         }
+        if review_context_binding is not None:
+            contract.update(
+                _validate_review_context_binding_fields(
+                    review_context_binding,
+                    reviewed_code_state=contract["reviewed_code_state"],
+                )
+            )
+        return contract
     dependency_result = _single_dependency_result(dependency_result)
     reviewed_code_state = _reviewed_code_state(dependency_result)
     return {
@@ -394,6 +412,59 @@ def review_authorization(recommendation):
         return deepcopy(authorizations[recommendation])
     except KeyError as exc:
         raise IndependentReviewError("unsupported review recommendation") from exc
+
+
+def validate_review_dispatch_context(dispatch_contract):
+    """Fail closed before a v2 provider launch if its package is stale."""
+    if dispatch_contract is None:
+        return None
+    if not isinstance(dispatch_contract, dict):
+        raise IndependentReviewError(
+            "independent semantic-review contract is unavailable"
+        )
+    if dispatch_contract.get("schema_version") != MILESTONE_REVIEW_SCHEMA_VERSION:
+        return None
+    binding = _validate_review_context_binding_fields(
+        dispatch_contract,
+        reviewed_code_state=dispatch_contract.get("reviewed_code_state"),
+    )
+    try:
+        return load_review_context_binding(
+            binding["review_context_path"],
+            final_integration_commit=binding[
+                "review_context_final_integration_commit"
+            ],
+            context_sha256=binding["review_context_sha256"],
+        )
+    except ReviewContextError as exc:
+        raise IndependentReviewError(str(exc)) from exc
+
+
+def _validate_review_context_binding_fields(binding, *, reviewed_code_state):
+    fields = (
+        "review_context_schema_version",
+        "review_context_path",
+        "review_context_sha256",
+        "review_context_final_integration_commit",
+    )
+    if not isinstance(binding, dict) or not all(
+        binding.get(field) for field in fields
+    ):
+        raise IndependentReviewError(
+            "independent_semantic_review.v2 requires a complete review context binding"
+        )
+    if binding["review_context_schema_version"] != REVIEW_CONTEXT_SCHEMA_VERSION:
+        raise IndependentReviewError("review context schema version is unsupported")
+    reviewed_commit = (
+        reviewed_code_state.get("commit_sha")
+        if isinstance(reviewed_code_state, dict)
+        else None
+    )
+    if binding["review_context_final_integration_commit"] != reviewed_commit:
+        raise IndependentReviewError(
+            "review context code-state binding differs from reviewed code state"
+        )
+    return {field: binding[field] for field in fields}
 
 
 def _reviewed_code_state(result):
