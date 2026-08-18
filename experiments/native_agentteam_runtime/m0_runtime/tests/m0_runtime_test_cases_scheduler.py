@@ -1149,6 +1149,350 @@ class SchedulerMixin:
             )
 
 
+    def test_two_phase_scheduler_migrates_quarantined_inflight_without_consuming_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            output_dir = tmp_path / "run"
+            agent_pool_path = tmp_path / "agent_pool.json"
+            backlog_path = _write_backlog(
+                tmp_path,
+                write_scope=[],
+                tasks=[_backlog_task("TASK-001", write_scope=[])],
+            )
+            _write_agent_pool_with_agent_roles(
+                agent_pool_path,
+                [
+                    ("agent-source", "repo_map_agent"),
+                    ("agent-replacement", "repo_map_agent"),
+                ],
+            )
+            agent_pool = json.loads(
+                agent_pool_path.read_text(encoding="utf-8")
+            )
+            agent_pool["model_routing_policy"] = {
+                "schema_version": "agentteam_model_routing.v1",
+                "policy_id": "gpt-5.6-cost-aware.v1",
+                "mode": "adaptive",
+                "retry_escalation": True,
+            }
+            agent_pool_path.write_text(
+                json.dumps(agent_pool, sort_keys=True),
+                encoding="utf-8",
+            )
+            scheduler = TwoPhaseFileScheduler(
+                agent_pool_path,
+                backlog_path,
+                output_dir,
+                clock=FixedClock(),
+                max_attempts=1,
+                lease_timeout_seconds=900,
+            )
+
+            scheduler.dispatch_ready()
+            source = deepcopy(scheduler.state["inflight_attempts"][0])
+            source_route = deepcopy(source["model_routing"])
+            self.assertFalse(scheduler._lease_expired(source))
+            scheduler.set_unavailable_agent_ids(["agent-source"])
+
+            collected = scheduler.collect_ready_results()
+
+            self.assertEqual(collected["collect_status"], "collected")
+            self.assertEqual(collected["collected_count"], 1)
+            result = collected["results"][0]
+            self.assertEqual(result["attempt_id"], source["attempt_id"])
+            self.assertEqual(result["worker_result_status"], "failed")
+            self.assertEqual(result["failure_category"], "runtime_error")
+            self.assertEqual(
+                result["retry_decision"]["action"],
+                "repair_environment",
+            )
+            self.assertFalse(result["retry_allowed"])
+            self.assertTrue(result["migration_allowed"])
+            self.assertEqual(result["task_status"], "ready")
+            self.assertEqual(result["ordinary_attempt_number"], 1)
+            self.assertEqual(
+                result["migration"]["synthetic_error_code"],
+                "quarantined_inflight_worker",
+            )
+            self.assertEqual(
+                scheduler.state["inflight_migrations"]["TASK-001"][
+                    "consumed_count"
+                ],
+                1,
+            )
+
+            dispatched = scheduler.dispatch_ready()
+            replacement = scheduler.state["inflight_attempts"][0]
+            replacement_message = _read_first_jsonl(
+                output_dir
+                / "steps"
+                / replacement["step_id"]
+                / "mailboxes"
+                / "agent-replacement"
+                / "inbox.jsonl"
+            )
+
+            self.assertEqual(dispatched["dispatch_count"], 1)
+            self.assertEqual(replacement["agent_id"], "agent-replacement")
+            self.assertEqual(
+                replacement["attempt_id"],
+                "TASK-001-ATTEMPT-002",
+            )
+            self.assertEqual(
+                replacement["lease_id"],
+                "TASK-001-LEASE-002",
+            )
+            self.assertEqual(replacement["ordinary_attempt_number"], 1)
+            self.assertEqual(replacement["model_routing"], source_route)
+            handoff = replacement_message["payload"]["migration_handoff"]
+            self.assertEqual(
+                handoff["source_attempt_id"],
+                source["attempt_id"],
+            )
+            self.assertEqual(handoff["source_lease_id"], source["lease_id"])
+            self.assertEqual(handoff["replacement_attempt_id"], replacement["attempt_id"])
+            self.assertEqual(handoff["replacement_lease_id"], replacement["lease_id"])
+            self.assertNotIn("retry_handoff", replacement_message["payload"])
+            self.assertEqual(
+                scheduler.summary()["inflight_migration_consumed_count"],
+                1,
+            )
+
+            events = [
+                json.loads(line)
+                for line in (output_dir / "events.jsonl").read_text(
+                    encoding="utf-8"
+                ).splitlines()
+            ]
+            recovery = [
+                event
+                for event in events
+                if event["event_type"] == "recovery_routed"
+            ][0]
+            reassignment = [
+                event
+                for event in events
+                if event["event_type"] == "task_reassigned"
+            ][0]
+            self.assertEqual(
+                recovery["payload"]["recovery_action"],
+                "migrate_inflight_attempt",
+            )
+            self.assertEqual(
+                recovery["payload"]["source_attempt_id"],
+                source["attempt_id"],
+            )
+            self.assertEqual(
+                reassignment["payload"]["replacement_attempt_id"],
+                replacement["attempt_id"],
+            )
+            self.assertEqual(
+                reassignment["payload"]["reassignment_reason"],
+                "inflight_worker_quarantined",
+            )
+
+
+    def test_two_phase_scheduler_matching_outbox_result_wins_over_migration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            output_dir = tmp_path / "run"
+            agent_pool_path = tmp_path / "agent_pool.json"
+            backlog_path = _write_backlog(tmp_path, write_scope=[])
+            _write_agent_pool_with_agent_roles(
+                agent_pool_path,
+                [
+                    ("agent-source", "repo_map_agent"),
+                    ("agent-replacement", "repo_map_agent"),
+                ],
+            )
+            scheduler = TwoPhaseFileScheduler(
+                agent_pool_path,
+                backlog_path,
+                output_dir,
+                clock=FixedClock(),
+            )
+            scheduler.dispatch_ready()
+            source = scheduler.state["inflight_attempts"][0]
+            _append_runtime_result(
+                source["outbox_path"],
+                source["message_id"],
+                source["task_id"],
+                source["attempt_id"],
+                source["lease_id"],
+                "completed",
+                [],
+            )
+            scheduler.set_unavailable_agent_ids(["agent-source"])
+
+            collected = scheduler.collect_ready_results()
+
+            self.assertEqual(collected["collected_count"], 1)
+            self.assertEqual(
+                collected["results"][0]["worker_result_status"],
+                "completed",
+            )
+            self.assertNotIn("migration", collected["results"][0])
+            self.assertEqual(scheduler.state["inflight_migrations"], {})
+            self.assertEqual(
+                scheduler._task_by_id("TASK-001")["backlog_status"],
+                "done",
+            )
+
+
+    def test_two_phase_scheduler_migration_requires_quarantine_and_compatible_worker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            output_dir = tmp_path / "run"
+            agent_pool_path = tmp_path / "agent_pool.json"
+            backlog_path = _write_backlog(tmp_path, write_scope=[])
+            _write_agent_pool_with_agent_roles(
+                agent_pool_path,
+                [("agent-source", "repo_map_agent")],
+            )
+            scheduler = TwoPhaseFileScheduler(
+                agent_pool_path,
+                backlog_path,
+                output_dir,
+                clock=FixedClock(),
+                lease_timeout_seconds=900,
+            )
+            scheduler.dispatch_ready()
+            scheduler.state["inflight_attempts"][0]["heartbeat_status"] = (
+                "stale"
+            )
+
+            heartbeat_only = scheduler.collect_ready_results()
+            scheduler.set_unavailable_agent_ids(["agent-source"])
+            no_compatible_worker = scheduler.collect_ready_results()
+
+            self.assertEqual(heartbeat_only["collect_status"], "idle")
+            self.assertEqual(no_compatible_worker["collect_status"], "idle")
+            self.assertEqual(
+                len(scheduler.state["inflight_attempts"]),
+                1,
+            )
+            self.assertEqual(scheduler.state["inflight_migrations"], {})
+            self.assertEqual(
+                scheduler._task_by_id("TASK-001")["backlog_status"],
+                "ready",
+            )
+
+
+    def test_two_phase_scheduler_blocks_second_migration_and_retains_late_source_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            output_dir = tmp_path / "run"
+            agent_pool_path = tmp_path / "agent_pool.json"
+            backlog_path = _write_backlog(tmp_path, write_scope=[])
+            _write_agent_pool_with_agent_roles(
+                agent_pool_path,
+                [
+                    ("agent-source", "repo_map_agent"),
+                    ("agent-replacement", "repo_map_agent"),
+                    ("agent-spare", "repo_map_agent"),
+                ],
+            )
+            scheduler = TwoPhaseFileScheduler(
+                agent_pool_path,
+                backlog_path,
+                output_dir,
+                clock=FixedClock(),
+                max_attempts=1,
+                lease_timeout_seconds=900,
+            )
+            scheduler.dispatch_ready()
+            source = deepcopy(scheduler.state["inflight_attempts"][0])
+            scheduler.set_unavailable_agent_ids(["agent-source"])
+            scheduler.collect_ready_results()
+            scheduler.dispatch_ready()
+            replacement = deepcopy(scheduler.state["inflight_attempts"][0])
+
+            _append_runtime_result(
+                source["outbox_path"],
+                source["message_id"],
+                source["task_id"],
+                source["attempt_id"],
+                source["lease_id"],
+                "completed",
+                [],
+            )
+            scheduler.set_unavailable_agent_ids(
+                ["agent-source", "agent-replacement"]
+            )
+
+            exhausted = scheduler.collect_ready_results()
+
+            self.assertEqual(exhausted["collected_count"], 1)
+            result = exhausted["results"][0]
+            self.assertEqual(result["attempt_id"], replacement["attempt_id"])
+            self.assertFalse(result["migration_allowed"])
+            self.assertEqual(result["task_status"], "blocked")
+            self.assertEqual(
+                result["blocking_reason"],
+                "migration_budget_exhausted",
+            )
+            self.assertTrue(result["migration"]["budget_exhausted"])
+            self.assertEqual(result["migration"]["consumed_count"], 1)
+            self.assertEqual(
+                scheduler._task_by_id("TASK-001")["blockers"],
+                ["migration_budget_exhausted"],
+            )
+            migration_entry = scheduler.state["inflight_migrations"][
+                "TASK-001"
+            ]
+            self.assertEqual(migration_entry["consumed_count"], 1)
+            self.assertEqual(len(migration_entry["records"]), 2)
+            self.assertEqual(
+                [record["status"] for record in migration_entry["records"]],
+                ["replacement_dispatched", "budget_exhausted_blocked"],
+            )
+            source_outbox = Path(source["outbox_path"])
+            self.assertTrue(source_outbox.is_file())
+            self.assertIn(
+                source["message_id"],
+                source_outbox.read_text(encoding="utf-8"),
+            )
+
+            event_path = output_dir / "events.jsonl"
+            events_before_restart = event_path.read_text(
+                encoding="utf-8"
+            ).splitlines()
+            migration_recoveries = [
+                json.loads(line)
+                for line in events_before_restart
+                if json.loads(line)["event_type"] == "recovery_routed"
+                and json.loads(line)["payload"].get("recovery_action")
+                == "migrate_inflight_attempt"
+            ]
+            self.assertEqual(len(migration_recoveries), 1)
+
+            restarted = TwoPhaseFileScheduler(
+                agent_pool_path,
+                backlog_path,
+                output_dir,
+                clock=FixedClock(),
+                max_attempts=1,
+                lease_timeout_seconds=900,
+                unavailable_agent_ids=[
+                    "agent-source",
+                    "agent-replacement",
+                ],
+            )
+            after_restart = restarted.collect_ready_results()
+
+            self.assertEqual(after_restart["collect_status"], "idle")
+            self.assertEqual(
+                restarted.state["inflight_migrations"]["TASK-001"][
+                    "consumed_count"
+                ],
+                1,
+            )
+            self.assertEqual(
+                event_path.read_text(encoding="utf-8").splitlines(),
+                events_before_restart,
+            )
+
+
     def test_two_phase_scheduler_dispatch_includes_role_prompt_contract(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

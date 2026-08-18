@@ -124,6 +124,8 @@ _RUN_LOOP_TERMINAL_STATUSES = _STOP_SCHEDULER_STATUSES | {
     "interrupted",
 }
 WORKER_OUTBOX_PUBLICATION_GRACE_SECONDS = 30.0
+INFLIGHT_MIGRATION_BUDGET_PER_LOGICAL_TASK = 1
+QUARANTINED_INFLIGHT_WORKER_ERROR = "quarantined_inflight_worker"
 WORKER_USAGE_STAGE_BY_ROLE = {
     "task_planner": "planner_or_task_slicer",
     "planner": "planner_or_task_slicer",
@@ -396,12 +398,21 @@ class TwoPhaseFileScheduler:
         import_registered_controller_lifecycles(self.output_dir)
         collected = []
         remaining = []
+        migration_agent_pool = None
         for inflight in self.state["inflight_attempts"]:
             self._import_worker_lifecycles(inflight)
+            pending_migration_context = (
+                self._pending_migration_for_inflight(inflight)
+            )
             result = _runtime_result_from_outbox(
                 inflight["outbox_path"],
                 inflight["message_id"],
             )
+            if pending_migration_context is not None:
+                # Eligibility and budget consumption were already persisted.
+                # Any matching transport record appearing after that durable
+                # decision is late evidence, not a collectible source result.
+                result = None
             if result is not None and self.experiment_controller is not None:
                 reconciliation = reconcile_orphaned_invocation(
                     self._inflight_invocation_authority_root(inflight),
@@ -472,6 +483,47 @@ class TwoPhaseFileScheduler:
                     remaining.append(inflight)
                     continue
             if result is None:
+                migration_context = pending_migration_context
+                if (
+                    migration_context is None
+                    and inflight["agent_id"] in self.unavailable_agent_ids
+                ):
+                    if migration_agent_pool is None:
+                        migration_agent_pool = _read_json(
+                            self.agent_pool_path
+                        )
+                        self._mark_inflight_agents_busy(
+                            migration_agent_pool
+                        )
+                        self._mark_unavailable_agents(
+                            migration_agent_pool
+                        )
+                    compatible_agent = self._compatible_migration_agent(
+                        migration_agent_pool,
+                        inflight,
+                    )
+                    if compatible_agent is not None:
+                        migration_context = self._prepare_inflight_migration(
+                            inflight,
+                            compatible_agent["agent_id"],
+                        )
+                        compatible_agent["status"] = "reserved_for_migration"
+                if migration_context is not None:
+                    result = self._quarantined_worker_runtime_result(
+                        inflight,
+                        migration_context,
+                    )
+                    collected_result = self._collect_result(
+                        inflight,
+                        result,
+                        migration_context=migration_context,
+                    )
+                    self._complete_migration_source_closure(
+                        migration_context,
+                        collected_result,
+                    )
+                    collected.append(collected_result)
+                    continue
                 lease_expired = self._lease_expired(inflight)
                 reconciliation = None
                 if self.experiment_controller is not None or lease_expired:
@@ -698,6 +750,17 @@ class TwoPhaseFileScheduler:
                 self.state.get("experiment_budget_state")
             ),
             "integration_active": self.state.get("integration_active", False),
+            "inflight_migration_budget_per_logical_task": (
+                INFLIGHT_MIGRATION_BUDGET_PER_LOGICAL_TASK
+            ),
+            "inflight_migration_consumed_count": sum(
+                entry.get("consumed_count", 0)
+                for entry in self.state.get("inflight_migrations", {}).values()
+                if isinstance(entry, dict)
+            ),
+            "inflight_migrations": deepcopy(
+                self.state.get("inflight_migrations", {})
+            ),
         }
 
     def complete_verified_backlog(self, tick_count):
@@ -831,8 +894,25 @@ class TwoPhaseFileScheduler:
         )
         agent = _find_idle_agent(agent_pool, task["required_role"])
         attempt_number = self._next_attempt_number(task["task_id"])
+        migration_handoff = self._migration_handoff_for_task(
+            task["task_id"]
+        )
+        retry_handoff = self._retry_handoff_for_task(task["task_id"])
+        ordinary_attempt_number = self._ordinary_attempt_number_for_dispatch(
+            attempt_number,
+            retry_handoff=retry_handoff,
+            migration_handoff=migration_handoff,
+        )
         attempt_id = f"{task['task_id']}-ATTEMPT-{attempt_number:03d}"
         lease_id = f"{task['task_id']}-LEASE-{attempt_number:03d}"
+        if migration_handoff is not None:
+            migration_handoff = {
+                **migration_handoff,
+                "replacement_attempt_id": attempt_id,
+                "replacement_lease_id": lease_id,
+                "replacement_agent_id": agent["agent_id"],
+                "status": "replacement_dispatched",
+            }
         message_id = _scoped_id("MSG", attempt_number, task["task_id"], width=4)
         worktree_id = (
             f"WT-{attempt_id}"
@@ -848,7 +928,6 @@ class TwoPhaseFileScheduler:
         integration_baseline = None
         correlation_id = f"{task['task_id']}:{attempt_id}"
         created_at = self.clock.now()
-        retry_handoff = self._retry_handoff_for_task(task["task_id"])
         prior_retry_decision = (
             retry_handoff.get("retry_decision")
             if isinstance(retry_handoff, dict)
@@ -884,7 +963,7 @@ class TwoPhaseFileScheduler:
             agent_pool.get("model_routing_policy"),
             role=agent.get("role") or task.get("required_role"),
             risk_target=task.get("risk_target") or "L1",
-            attempt_number=attempt_number,
+            attempt_number=ordinary_attempt_number,
             retry_decision=prior_retry_decision,
         )
         if self.experiment_runtime_context is not None:
@@ -902,7 +981,7 @@ class TwoPhaseFileScheduler:
                 ),
                 role=agent.get("role") or task.get("required_role"),
                 risk_target=task.get("risk_target") or "L1",
-                attempt_number=attempt_number,
+                attempt_number=ordinary_attempt_number,
                 retry_decision=prior_retry_decision,
             )
             context_budget_policy = normalize_context_budget_policy(
@@ -917,6 +996,16 @@ class TwoPhaseFileScheduler:
                     ) or task.get("risk_target") or "L1",
                 )
                 invocation_context["tool_budget_routing"] = tool_budget_route
+        if (
+            isinstance(migration_handoff, dict)
+            and isinstance(
+                migration_handoff.get("source_model_routing"),
+                dict,
+            )
+        ):
+            model_route = deepcopy(
+                migration_handoff["source_model_routing"]
+            )
         if model_route is not None:
             invocation_context.update(
                 {
@@ -1054,6 +1143,7 @@ class TwoPhaseFileScheduler:
                 "task_id": task["task_id"],
                 **({"decision_id": decision_id} if decision_id else {}),
                 "attempt_id": attempt_id,
+                "ordinary_attempt_number": ordinary_attempt_number,
                 "lease_id": lease_id,
                 "worktree_id": worktree_id,
                 "worktree_path": str(worktree_path) if worktree_path else None,
@@ -1096,6 +1186,11 @@ class TwoPhaseFileScheduler:
                 **(
                     {"retry_handoff": retry_handoff}
                     if retry_handoff is not None
+                    else {}
+                ),
+                **(
+                    {"migration_handoff": migration_handoff}
+                    if migration_handoff is not None
                     else {}
                 ),
                 **invocation_context,
@@ -1171,7 +1266,18 @@ class TwoPhaseFileScheduler:
                                 "required_role": task["required_role"],
                                 "unavailable_agent_ids": unavailable_agent_ids,
                                 "selected_agent_id": agent["agent_id"],
-                                "reassignment_reason": "agent_unavailable",
+                                "reassignment_reason": (
+                                    "inflight_worker_quarantined"
+                                    if migration_handoff is not None
+                                    else "agent_unavailable"
+                                ),
+                                **(
+                                    _migration_lineage_fields(
+                                        migration_handoff
+                                    )
+                                    if migration_handoff is not None
+                                    else {}
+                                ),
                             },
                         )
                     ]
@@ -1261,6 +1367,7 @@ class TwoPhaseFileScheduler:
             "task_id": task["task_id"],
             **({"decision_id": decision_id} if decision_id else {}),
             "attempt_number": attempt_number,
+            "ordinary_attempt_number": ordinary_attempt_number,
             "attempt_id": attempt_id,
             "lease_id": lease_id,
             "lease_expires_at": lease_expires_at,
@@ -1279,8 +1386,18 @@ class TwoPhaseFileScheduler:
             "runtime_artifact_baseline": runtime_artifact_baseline,
             **_integration_baseline_inflight_fields(integration_baseline),
             "correlation_id": correlation_id,
+            **(
+                {"migration_handoff": deepcopy(migration_handoff)}
+                if migration_handoff is not None
+                else {}
+            ),
         }
         self.state["inflight_attempts"].append(inflight)
+        if migration_handoff is not None:
+            self._record_migration_replacement(
+                migration_handoff,
+                inflight,
+            )
         return {"task_id": task["task_id"], "step_id": step_id}
 
     def _runtime_input_artifact_producers(self, task):
@@ -1318,7 +1435,12 @@ class TwoPhaseFileScheduler:
             attempt_id=inflight["attempt_id"],
         )
 
-    def _collect_result(self, inflight, runtime_result):
+    def _collect_result(
+        self,
+        inflight,
+        runtime_result,
+        migration_context=None,
+    ):
         prior_result = self._completed_attempt_result(inflight)
         if prior_result is not None:
             return prior_result
@@ -1377,12 +1499,16 @@ class TwoPhaseFileScheduler:
             if runtime_result["result_status"] == "blocked" and not permission_request
             else None
         )
+        next_attempt_number = self._next_attempt_number(inflight["task_id"])
         next_attempt_id = (
-            f"{inflight['task_id']}-ATTEMPT-{inflight['attempt_number'] + 1:03d}"
+            f"{inflight['task_id']}-ATTEMPT-{next_attempt_number:03d}"
         )
         result_actor = (
             "agent-scheduler"
-            if runtime_result["result_status"] == "timed_out"
+            if (
+                runtime_result["result_status"] == "timed_out"
+                or migration_context is not None
+            )
             else inflight["agent_id"]
         )
         result = {
@@ -1396,6 +1522,10 @@ class TwoPhaseFileScheduler:
                 else {}
             ),
             "attempt_number": inflight["attempt_number"],
+            "ordinary_attempt_number": inflight.get(
+                "ordinary_attempt_number",
+                inflight["attempt_number"],
+            ),
             "attempt_id": inflight["attempt_id"],
             "lease_id": inflight["lease_id"],
             "message_id": inflight["message_id"],
@@ -1465,6 +1595,8 @@ class TwoPhaseFileScheduler:
             ),
         }
         result.update(_runtime_evidence_summary(task, runtime_result))
+        if migration_context is not None:
+            result["migration"] = deepcopy(migration_context)
         if (
             is_independent_reviewer_task(task)
             and outcome["validation_status"] == "accepted"
@@ -1600,13 +1732,39 @@ class TwoPhaseFileScheduler:
         retry_allowed = (
             retry_decision is not None
             and retry_decision["auto_retry"]
-            and inflight["attempt_number"] < self.state["max_attempts"]
+            and result["ordinary_attempt_number"] < self.state["max_attempts"]
         )
         result["retry_allowed"] = retry_allowed
-        if transition["task_status"] == "retryable":
+        migration_allowed = bool(
+            migration_context is not None
+            and migration_context.get("migration_allowed") is True
+        )
+        if migration_context is not None:
+            result["migration_allowed"] = migration_allowed
+        if migration_allowed:
+            result.update(
+                {
+                    "task_status": "ready",
+                    "completion_policy": "inflight_migration",
+                    "blocking_reason": None,
+                }
+            )
+        elif migration_context is not None:
+            result.update(
+                {
+                    "task_status": "blocked",
+                    "completion_policy": (
+                        "inflight_migration_budget_exhausted"
+                    ),
+                    "blocking_reason": "migration_budget_exhausted",
+                }
+            )
+        elif transition["task_status"] == "retryable":
             result["task_status"] = "ready" if retry_allowed else "blocked"
         projected_task_status = (
-            "ready" if retry_allowed else result["task_status"]
+            "ready"
+            if retry_allowed or migration_allowed
+            else result["task_status"]
         )
         if self.decision_binding is not None and code_state is not None:
             result.update(retire_patch(patch_path))
@@ -1719,6 +1877,36 @@ class TwoPhaseFileScheduler:
                         )
                     ]
                     if manual_gate
+                    else []
+                ),
+                *(
+                    [
+                        self._event(
+                            "backlog_updated",
+                            "agent-scheduler",
+                            None,
+                            (
+                                f"backlog-inflight-migration:"
+                                f"{inflight['attempt_id']}"
+                            ),
+                            inflight["correlation_id"],
+                            {
+                                "task_id": inflight["task_id"],
+                                "attempt_id": inflight["attempt_id"],
+                                "task_status": projected_task_status,
+                                "lease_id": inflight["lease_id"],
+                                "update_type": (
+                                    "inflight_migration"
+                                    if migration_allowed
+                                    else "inflight_migration_budget_exhausted"
+                                ),
+                                **_migration_lineage_fields(
+                                    migration_context
+                                ),
+                            },
+                        )
+                    ]
+                    if migration_context is not None
                     else []
                 ),
                 *(
@@ -1933,14 +2121,25 @@ class TwoPhaseFileScheduler:
                                 "lease_id": inflight["lease_id"],
                                 "failure_category": result["failure_category"],
                                 "next_attempt_id": next_attempt_id,
-                                "recovery_action": retry_decision["action"],
+                                "recovery_action": (
+                                    "migrate_inflight_attempt"
+                                    if migration_allowed
+                                    else retry_decision["action"]
+                                ),
                                 "retry_decision_id": retry_decision[
                                     "decision_id"
                                 ],
+                                **(
+                                    _migration_lineage_fields(
+                                        migration_context
+                                    )
+                                    if migration_allowed
+                                    else {}
+                                ),
                             },
                         )
                     ]
-                    if retry_allowed
+                    if retry_allowed or migration_allowed
                     else []
                 ),
             ]
@@ -1961,13 +2160,24 @@ class TwoPhaseFileScheduler:
             if permission_request
             else None,
         )
+        if migration_context is not None and not migration_allowed:
+            task["blockers"] = ["migration_budget_exhausted"]
         self.state["steps"].append(
             {
                 "step_id": inflight["step_id"],
-                "step_status": "retry_routed" if retry_allowed else "processed",
+                "step_status": (
+                    "migration_routed"
+                    if migration_allowed
+                    else "retry_routed"
+                    if retry_allowed
+                    else "processed"
+                ),
                 "task_id": inflight["task_id"],
                 "attempt_id": inflight["attempt_id"],
                 "attempt_number": inflight["attempt_number"],
+                "ordinary_attempt_number": result[
+                    "ordinary_attempt_number"
+                ],
                 "validation_status": outcome["validation_status"],
                 "failure_category": result["failure_category"],
                 "retryable": result["retryable"],
@@ -1976,7 +2186,7 @@ class TwoPhaseFileScheduler:
             }
         )
         self._write_state()
-        if self.decision_binding is not None:
+        if self.decision_binding is not None and migration_context is None:
             result.update(retire_transport(inflight.get("outbox_path")))
             self._write_state()
         if integration_transaction_active:
@@ -3386,6 +3596,233 @@ class TwoPhaseFileScheduler:
             if agent["agent_id"] in self.unavailable_agent_ids:
                 agent["status"] = "unavailable"
 
+    def _compatible_migration_agent(self, agent_pool, inflight):
+        task = self._task_by_id(inflight["task_id"])
+        for agent in agent_pool["agents"]:
+            if (
+                agent.get("role") == task["required_role"]
+                and agent.get("status") == "idle"
+                and agent.get("agent_id") != inflight["agent_id"]
+                and agent.get("agent_id") not in self.unavailable_agent_ids
+            ):
+                return agent
+        return None
+
+    def _pending_migration_for_inflight(self, inflight):
+        handoff = self.state.get("pending_migration_handoffs", {}).get(
+            inflight["task_id"]
+        )
+        if (
+            not isinstance(handoff, dict)
+            or handoff.get("source_attempt_id") != inflight["attempt_id"]
+            or handoff.get("status")
+            not in {"source_closure_pending", "ready_for_replacement"}
+        ):
+            return None
+        return deepcopy(handoff)
+
+    def _prepare_inflight_migration(
+        self,
+        inflight,
+        compatible_agent_id,
+    ):
+        prior = self._pending_migration_for_inflight(inflight)
+        if prior is not None:
+            return prior
+        task_id = inflight["task_id"]
+        migrations = self.state.setdefault("inflight_migrations", {})
+        entry = migrations.setdefault(
+            task_id,
+            {
+                "migration_budget": (
+                    INFLIGHT_MIGRATION_BUDGET_PER_LOGICAL_TASK
+                ),
+                "consumed_count": 0,
+                "records": [],
+            },
+        )
+        consumed_count = int(entry.get("consumed_count", 0))
+        migration_allowed = (
+            consumed_count
+            < INFLIGHT_MIGRATION_BUDGET_PER_LOGICAL_TASK
+        )
+        if migration_allowed:
+            consumed_count += 1
+            entry["consumed_count"] = consumed_count
+        next_attempt_number = self._next_attempt_number(task_id)
+        handoff = {
+            "schema_version": "inflight_migration_handoff.v1",
+            "migration_id": (
+                f"MIGRATION-{inflight['attempt_id']}"
+            ),
+            "source_task_id": task_id,
+            "source_attempt_id": inflight["attempt_id"],
+            "source_lease_id": inflight["lease_id"],
+            "source_agent_id": inflight["agent_id"],
+            "source_message_id": inflight["message_id"],
+            "source_outbox_path": inflight["outbox_path"],
+            "source_ordinary_attempt_number": inflight.get(
+                "ordinary_attempt_number",
+                inflight["attempt_number"],
+            ),
+            "source_model_routing": deepcopy(
+                inflight.get("model_routing")
+            ),
+            "migration_reason": "assigned_worker_quarantined",
+            "synthetic_error_code": (
+                QUARANTINED_INFLIGHT_WORKER_ERROR
+            ),
+            "unavailable_agent_ids": sorted(self.unavailable_agent_ids),
+            "compatible_agent_id": compatible_agent_id,
+            "migration_budget": (
+                INFLIGHT_MIGRATION_BUDGET_PER_LOGICAL_TASK
+            ),
+            "consumed_count": consumed_count,
+            "migration_allowed": migration_allowed,
+            "another_migration_allowed": (
+                consumed_count
+                < INFLIGHT_MIGRATION_BUDGET_PER_LOGICAL_TASK
+            ),
+            "budget_exhausted": not migration_allowed,
+            "next_attempt_id": (
+                f"{task_id}-ATTEMPT-{next_attempt_number:03d}"
+                if migration_allowed
+                else None
+            ),
+            "status": "source_closure_pending",
+        }
+        entry.setdefault("records", []).append(deepcopy(handoff))
+        self.state.setdefault("pending_migration_handoffs", {})[
+            task_id
+        ] = deepcopy(handoff)
+        # The budget and source proof are durable before _collect_result can
+        # expose the logical task as ready for a replacement dispatch.
+        self._write_state()
+        return handoff
+
+    def _quarantined_worker_runtime_result(
+        self,
+        inflight,
+        migration_context,
+    ):
+        task = self._task_by_id(inflight["task_id"])
+        risk_target = task.get("risk_target") or "L1"
+        return {
+            "result_status": "failed",
+            "changed_files": [],
+            "output": {
+                "adapter": "two_phase_scheduler",
+                "error": QUARANTINED_INFLIGHT_WORKER_ERROR,
+                "reason": (
+                    "operation not permitted: assigned worker is explicitly "
+                    "quarantined"
+                ),
+                "migration": deepcopy(migration_context),
+                "evidence_summary": {
+                    "evidence_level": risk_target,
+                    "evidence_status": "complete",
+                    "trace_carrier": [
+                        {
+                            "type": "scheduler_state",
+                            "path": str(self.state_path),
+                            "migration_id": migration_context[
+                                "migration_id"
+                            ],
+                        }
+                    ],
+                    "missing_evidence": [],
+                },
+            },
+        }
+
+    def _complete_migration_source_closure(
+        self,
+        migration_context,
+        result,
+    ):
+        task_id = migration_context["source_task_id"]
+        status = (
+            "ready_for_replacement"
+            if migration_context["migration_allowed"]
+            else "budget_exhausted_blocked"
+        )
+        updates = {
+            "status": status,
+            "source_result_status": result.get("worker_result_status"),
+            "source_validation_status": result.get("validation_status"),
+            "source_retry_decision": deepcopy(
+                result.get("retry_decision")
+            ),
+            "source_task_status": result.get("task_status"),
+        }
+        self._update_migration_record(
+            task_id,
+            migration_context["migration_id"],
+            updates,
+        )
+        pending = self.state.setdefault(
+            "pending_migration_handoffs", {}
+        )
+        if migration_context["migration_allowed"]:
+            pending[task_id] = {
+                **deepcopy(migration_context),
+                **deepcopy(updates),
+            }
+        else:
+            pending.pop(task_id, None)
+
+    def _migration_handoff_for_task(self, task_id):
+        handoff = self.state.get("pending_migration_handoffs", {}).get(
+            task_id
+        )
+        if (
+            not isinstance(handoff, dict)
+            or handoff.get("migration_allowed") is not True
+            or handoff.get("status") != "ready_for_replacement"
+        ):
+            return None
+        return deepcopy(handoff)
+
+    def _record_migration_replacement(self, migration_handoff, inflight):
+        task_id = inflight["task_id"]
+        updates = {
+            "status": "replacement_dispatched",
+            "replacement_attempt_id": inflight["attempt_id"],
+            "replacement_lease_id": inflight["lease_id"],
+            "replacement_agent_id": inflight["agent_id"],
+            "replacement_ordinary_attempt_number": inflight[
+                "ordinary_attempt_number"
+            ],
+        }
+        self._update_migration_record(
+            task_id,
+            migration_handoff["migration_id"],
+            updates,
+        )
+        source_attempt_id = migration_handoff["source_attempt_id"]
+        for step in reversed(self.state.get("steps", [])):
+            result = step.get("result")
+            if (
+                step.get("attempt_id") == source_attempt_id
+                and isinstance(result, dict)
+                and isinstance(result.get("migration"), dict)
+            ):
+                result["migration"].update(deepcopy(updates))
+                break
+        self.state.setdefault("pending_migration_handoffs", {}).pop(
+            task_id,
+            None,
+        )
+
+    def _update_migration_record(self, task_id, migration_id, updates):
+        entry = self.state.get("inflight_migrations", {}).get(task_id)
+        if not isinstance(entry, dict):
+            return
+        for record in reversed(entry.get("records", [])):
+            if record.get("migration_id") == migration_id:
+                record.update(deepcopy(updates))
+                return
+
     def _unavailable_agent_ids_for_role(self, agent_pool, role):
         return [
             agent["agent_id"]
@@ -3748,6 +4185,25 @@ class TwoPhaseFileScheduler:
         ]
         return max(attempt_numbers, default=0) + 1
 
+    def _ordinary_attempt_number_for_dispatch(
+        self,
+        attempt_number,
+        *,
+        retry_handoff,
+        migration_handoff,
+    ):
+        if isinstance(migration_handoff, dict):
+            value = migration_handoff.get(
+                "source_ordinary_attempt_number"
+            )
+            if isinstance(value, int) and value >= 1:
+                return value
+        if isinstance(retry_handoff, dict):
+            value = retry_handoff.get("ordinary_attempt_number")
+            if isinstance(value, int) and value >= 1:
+                return value + 1
+        return attempt_number
+
     def _retry_handoff_for_task(self, task_id):
         for step in reversed(self.state.get("steps", [])):
             if (
@@ -3770,6 +4226,10 @@ class TwoPhaseFileScheduler:
             return {
                 "schema_version": "retry_handoff.v1",
                 "prior_attempt_id": result.get("attempt_id"),
+                "ordinary_attempt_number": result.get(
+                    "ordinary_attempt_number",
+                    result.get("attempt_number", 1),
+                ),
                 "failure_category": result.get("failure_category"),
                 "validation_status": result.get("validation_status"),
                 "evidence_status": result.get("evidence_status"),
@@ -4027,6 +4487,8 @@ class TwoPhaseFileScheduler:
             state.setdefault("integration_baseline", {})
             state.setdefault("integration_active", False)
             state.setdefault("acceptance_decisions", {})
+            state.setdefault("inflight_migrations", {})
+            state.setdefault("pending_migration_handoffs", {})
             return state
         return {
             "scheduler_status": "initialized",
@@ -4039,6 +4501,8 @@ class TwoPhaseFileScheduler:
             "integration_baseline": {},
             "integration_active": False,
             "acceptance_decisions": {},
+            "inflight_migrations": {},
+            "pending_migration_handoffs": {},
         }
 
     def _bind_experiment_controller(self):
@@ -5921,6 +6385,36 @@ def _permission_grant_fields(task):
         if isinstance(item, dict)
     ]
     return {"permission_grants": safe_grants} if safe_grants else {}
+
+
+def _migration_lineage_fields(migration):
+    if not isinstance(migration, dict):
+        return {}
+    fields = {
+        "migration_id": migration.get("migration_id"),
+        "source_task_id": migration.get("source_task_id"),
+        "source_attempt_id": migration.get("source_attempt_id"),
+        "source_lease_id": migration.get("source_lease_id"),
+        "source_agent_id": migration.get("source_agent_id"),
+        "migration_reason": migration.get("migration_reason"),
+        "unavailable_agent_ids": list(
+            migration.get("unavailable_agent_ids", [])
+        ),
+        "compatible_agent_id": migration.get("compatible_agent_id"),
+        "migration_budget": migration.get("migration_budget"),
+        "consumed_count": migration.get("consumed_count"),
+        "migration_allowed": migration.get("migration_allowed"),
+        "another_migration_allowed": migration.get(
+            "another_migration_allowed"
+        ),
+        "budget_exhausted": migration.get("budget_exhausted"),
+        "replacement_attempt_id": migration.get(
+            "replacement_attempt_id"
+        ),
+        "replacement_lease_id": migration.get("replacement_lease_id"),
+        "replacement_agent_id": migration.get("replacement_agent_id"),
+    }
+    return {key: value for key, value in fields.items() if value is not None}
 
 
 def _first_non_empty_string(*values):
