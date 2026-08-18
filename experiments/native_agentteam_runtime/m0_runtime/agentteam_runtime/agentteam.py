@@ -46,7 +46,9 @@ from .operator_control import (
     stop_run,
 )
 from .operator_report import (
+    aggregate_model_invocation_usage,
     build_run_completion_report,
+    compact_model_invocation_usage_lines,
     concise_report_lines,
     find_pursue_recap_for_run,
     render_run_completion_report,
@@ -8548,10 +8550,12 @@ def _build_run_status_summary(profile, run_dir):
     )
     projection_metadata = _projection_output_metadata(projected_events)
     if projected_events is not None and projected_events.get("projection_source") == "db":
-        snapshot = replay_event_records(projected_events["events"])
+        event_records = projected_events["events"]
+        snapshot = replay_event_records(event_records)
     else:
         if not projection_metadata:
             projection_metadata = _projection_check_metadata(work_root)
+        event_records = _read_jsonl(events_path) if events_path.exists() else []
         snapshot = replay_events(events_path) if events_path.exists() else {}
     state = _read_json_if_exists(run_dir / "state" / "two_phase_scheduler_state.json")
     if not state:
@@ -8597,6 +8601,9 @@ def _build_run_status_summary(profile, run_dir):
         "workers": _status_worker_counts(worker_registry),
         "last_worker": _status_last_worker(worker_registry),
         "token_usage": token_usage_from_state(state),
+        "model_invocation_usage": aggregate_model_invocation_usage(
+            event_records
+        ),
         "manual_gates": manual_gate_count,
         "permission_requests": permission_request_count,
         "permission_request_details": permission_request_details,
@@ -8608,6 +8615,8 @@ def _build_run_status_summary(profile, run_dir):
     }
     if summary["independent_review"] is None:
         summary.pop("independent_review")
+    if summary["model_invocation_usage"] is None:
+        summary.pop("model_invocation_usage")
     gate_summary = _post_backlog_gate_summary(profile, run_dir)
     if gate_summary is not None:
         summary["post_backlog_gates"] = gate_summary
@@ -12903,6 +12912,13 @@ def _write_status_text(summary):
         f"integration: {summary['integration']['blocked']} blocked",
         *_status_evidence_lines(summary.get("evidence")),
         *_status_independent_review_lines(summary.get("independent_review")),
+        *(
+            compact_model_invocation_usage_lines(
+                summary.get("model_invocation_usage")
+            )
+            if isinstance(summary.get("model_invocation_usage"), dict)
+            else []
+        ),
         f"integration_baseline_branch: {summary['integration_baseline'].get('branch') or 'none'}",
         f"integration_baseline_status: {summary['integration_baseline'].get('status') or 'unknown'}",
         f"integration_baseline_head: {summary['integration_baseline'].get('head_sha') or 'unknown'}",
@@ -13281,7 +13297,7 @@ def _status_latest_independent_review(state):
             and all(isinstance(item, str) and item for item in reviewed_attempt_ids)
         ):
             decision_id = result.get("independent_review_decision_id")
-            return {
+            projected = {
                 "recommendation": recommendation,
                 "review_scope": "milestone",
                 "reviewed_milestone_id": review.get("task_or_milestone"),
@@ -13293,6 +13309,10 @@ def _status_latest_independent_review(state):
                     else None
                 ),
             }
+            context_evidence = _status_review_context_evidence(result)
+            if context_evidence is not None:
+                projected["review_context_evidence"] = context_evidence
+            return projected
         reviewed_task_id = review.get("reviewed_task_id")
         reviewed_attempt_id = review.get("reviewed_attempt_id")
         if (
@@ -13317,13 +13337,22 @@ def _status_independent_review_lines(review):
     if not isinstance(review, dict):
         return []
     if review.get("review_scope") == "milestone":
-        return [
+        lines = [
             "independent_review: "
             f"recommendation={review['recommendation']} "
             f"reviewed_milestone={review.get('reviewed_milestone_id') or 'unknown'} "
             f"reviewed_tasks={len(review.get('reviewed_task_ids') or [])} "
             f"decision_id={review.get('decision_id') or 'unknown'}"
         ]
+        context = review.get("review_context_evidence")
+        if isinstance(context, dict):
+            lines.append(
+                "review_context: "
+                f"package_bytes={context['package_bytes']} "
+                f"reviewed_files={context['reviewed_file_count']} "
+                f"reviewed_tasks={context['reviewed_task_count']}"
+            )
+        return lines
     return [
         "independent_review: "
         f"recommendation={review['recommendation']} "
@@ -13331,6 +13360,33 @@ def _status_independent_review_lines(review):
         f"reviewed_attempt={review['reviewed_attempt_id']} "
         f"decision_id={review.get('decision_id') or 'unknown'}"
     ]
+
+
+def _status_review_context_evidence(result):
+    evidence = result.get("review_context_evidence")
+    if not isinstance(evidence, dict):
+        return None
+    counts = {
+        field: evidence.get(field)
+        for field in (
+            "package_bytes",
+            "reviewed_file_count",
+            "reviewed_task_count",
+        )
+    }
+    if any(
+        not isinstance(value, int) or isinstance(value, bool) or value < 0
+        for value in counts.values()
+    ):
+        return None
+    return {
+        **counts,
+        "review_context_schema_version": evidence.get(
+            "review_context_schema_version"
+        ),
+        "review_context_path": evidence.get("review_context_path"),
+        "review_context_sha256": evidence.get("review_context_sha256"),
+    }
 
 
 def _status_integration_counts(snapshot):

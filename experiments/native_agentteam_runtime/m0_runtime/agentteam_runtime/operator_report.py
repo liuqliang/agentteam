@@ -278,6 +278,10 @@ def aggregate_model_invocation_usage(events):
         reported_totals,
         partial_lower_bounds,
     )
+    invocation_observability = _model_invocation_observability(
+        starts,
+        terminals,
+    )
     lifecycle_coverage = _model_invocation_coverage(
         supported_terminal_count,
         supported_count,
@@ -332,6 +336,13 @@ def aggregate_model_invocation_usage(events):
             "contributing_invocation_count": len(eligible_partial_records),
         },
         "observed_token_lower_bound": observed_lower_bound,
+        "reviewer_invocation_count": invocation_observability[
+            "reviewer_invocation_count"
+        ],
+        "role_breakdown": invocation_observability["role_breakdown"],
+        "invocation_breakdown": invocation_observability[
+            "invocation_breakdown"
+        ],
         "reason_counts": {
             status: _bounded_usage_reason_counts(counts)
             for status, counts in reason_counts.items()
@@ -402,10 +413,190 @@ def compact_model_invocation_usage_lines(summary):
                 if isinstance(details, dict)
             )
         )
+    reviewer_count = summary.get("reviewer_invocation_count")
+    if _is_nonnegative_token_count(reviewer_count):
+        lines.append(f"Reviewer invocations: {reviewer_count}")
+    roles = summary.get("role_breakdown")
+    if isinstance(roles, dict) and roles:
+        lines.append(
+            "Invocation roles: "
+            + ", ".join(
+                _compact_role_usage(role, details)
+                for role, details in sorted(roles.items())
+                if isinstance(details, dict)
+            )
+        )
     reason_text = _compact_usage_reasons(summary.get("reason_counts"))
     if reason_text:
         lines.append(f"Usage reasons: {reason_text}")
     return lines
+
+
+def _model_invocation_observability(starts, terminals):
+    invocation_breakdown = []
+    records_by_role = {}
+    for invocation_id, start in sorted(starts.items()):
+        terminal = terminals.get(invocation_id)
+        role = _role_label(
+            start.get("role")
+            or (terminal.get("role") if isinstance(terminal, dict) else None)
+        )
+        usage_status = terminal.get("usage_status") if terminal else "open"
+        wall_time = _nonnegative_wall_time(
+            terminal.get("wall_time_seconds") if terminal else None
+        )
+        token_usage = _reporting_token_usage(terminal)
+        invocation_breakdown.append(
+            {
+                "invocation_id": invocation_id,
+                "role": role,
+                "usage_stage": (
+                    start.get("usage_stage")
+                    or (terminal.get("usage_stage") if terminal else None)
+                    or "unknown"
+                ),
+                "task_id": start.get("task_id"),
+                "attempt_id": start.get("attempt_id"),
+                "usage_status": usage_status,
+                "terminal_status": (
+                    terminal.get("terminal_status") if terminal else None
+                ),
+                "provider_usage_scope": (
+                    terminal.get("provider_usage_scope") if terminal else None
+                ),
+                "wall_time_seconds": wall_time,
+                "token_usage": token_usage,
+            }
+        )
+        records_by_role.setdefault(role, []).append(
+            (start, terminal, wall_time)
+        )
+
+    role_breakdown = {}
+    for role, records in sorted(records_by_role.items()):
+        reported = [
+            terminal
+            for _start, terminal, _wall in records
+            if isinstance(terminal, dict)
+            and terminal.get("usage_status") == "reported"
+        ]
+        partial = [
+            terminal
+            for _start, terminal, _wall in records
+            if isinstance(terminal, dict)
+            and terminal.get("usage_status") == "partial"
+            and terminal.get("provider_usage_scope") == "invocation"
+            and any(
+                _is_nonnegative_token_count(terminal.get(field))
+                for field in MODEL_INVOCATION_TOKEN_FIELDS
+            )
+        ]
+        wall_values = [
+            wall for _start, _terminal, wall in records if wall is not None
+        ]
+        role_breakdown[role] = {
+            "invocation_count": len(records),
+            "terminal_invocation_count": sum(
+                isinstance(terminal, dict)
+                for _start, terminal, _wall in records
+            ),
+            "reported_invocation_count": len(reported),
+            "wall_time_seconds": (
+                round(sum(wall_values), 6) if wall_values else None
+            ),
+            "wall_time_coverage": _model_invocation_coverage(
+                len(wall_values),
+                len(records),
+            ),
+            "reported_token_totals": {
+                **_sum_reporting_token_fields(reported),
+                "contributing_invocation_count": len(reported),
+            },
+            "partial_known_token_lower_bounds": {
+                **_sum_reporting_token_fields(partial),
+                "contributing_invocation_count": len(partial),
+            },
+        }
+    return {
+        "reviewer_invocation_count": len(records_by_role.get("reviewer", [])),
+        "role_breakdown": role_breakdown,
+        "invocation_breakdown": invocation_breakdown,
+    }
+
+
+def _reporting_token_usage(record):
+    if not isinstance(record, dict):
+        return None
+    return {
+        "input_tokens": _token_count_or_none(record.get("input_tokens")),
+        "cached_input_tokens": _token_count_or_none(
+            record.get("cached_input_tokens")
+        ),
+        "uncached_input_tokens": _uncached_input_tokens(record),
+        "output_tokens": _token_count_or_none(record.get("output_tokens")),
+        "reasoning_tokens": _token_count_or_none(
+            record.get("reasoning_tokens")
+        ),
+        "total_tokens": _token_count_or_none(record.get("total_tokens")),
+    }
+
+
+def _sum_reporting_token_fields(records):
+    totals = {}
+    for field in (
+        "input_tokens",
+        "cached_input_tokens",
+        "uncached_input_tokens",
+        "output_tokens",
+        "reasoning_tokens",
+        "total_tokens",
+    ):
+        values = []
+        for record in records:
+            usage = _reporting_token_usage(record)
+            value = usage.get(field) if isinstance(usage, dict) else None
+            if _is_nonnegative_token_count(value):
+                values.append(value)
+        totals[field] = sum(values) if values else None
+    return totals
+
+
+def _uncached_input_tokens(record):
+    input_tokens = _token_count_or_none(record.get("input_tokens"))
+    cached_tokens = _token_count_or_none(record.get("cached_input_tokens"))
+    if input_tokens is None or cached_tokens is None or cached_tokens > input_tokens:
+        return None
+    return input_tokens - cached_tokens
+
+
+def _token_count_or_none(value):
+    return value if _is_nonnegative_token_count(value) else None
+
+
+def _role_label(value):
+    return value if isinstance(value, str) and value else "unknown"
+
+
+def _nonnegative_wall_time(value):
+    if (
+        not isinstance(value, (int, float))
+        or isinstance(value, bool)
+        or value < 0
+    ):
+        return None
+    return round(float(value), 6)
+
+
+def _compact_role_usage(role, details):
+    tokens = details.get("reported_token_totals")
+    tokens = tokens if isinstance(tokens, dict) else {}
+    total_tokens = tokens.get("total_tokens")
+    wall_time = details.get("wall_time_seconds")
+    return (
+        f"{role}={details.get('invocation_count', 0)}"
+        f"/tokens={total_tokens if _is_nonnegative_token_count(total_tokens) else 'unavailable'}"
+        f"/wall={f'{wall_time:g}s' if wall_time is not None else 'unavailable'}"
+    )
 
 
 def _model_invocation_record(event):
@@ -757,6 +948,24 @@ def render_run_completion_report(report):
                 lines.append(
                     "- 评审决策 lineage: "
                     f"{task['independent_review_decision_id']}"
+                )
+        review_context_evidence = task.get("review_context_evidence")
+        if isinstance(review_context_evidence, dict):
+            lines.append(
+                "- Review context: "
+                f"package_bytes={review_context_evidence.get('package_bytes', 'unknown')}, "
+                f"reviewed_files={review_context_evidence.get('reviewed_file_count', 'unknown')}, "
+                f"reviewed_tasks={review_context_evidence.get('reviewed_task_count', 'unknown')}"
+            )
+            if review_context_evidence.get("review_context_path"):
+                lines.append(
+                    "  - review_context_path: "
+                    f"{review_context_evidence['review_context_path']}"
+                )
+            if review_context_evidence.get("review_context_sha256"):
+                lines.append(
+                    "  - review_context_sha256: "
+                    f"{review_context_evidence['review_context_sha256']}"
                 )
         if task.get("merge_recommendation"):
             lines.append(f"- Merge: {task['merge_recommendation']}")

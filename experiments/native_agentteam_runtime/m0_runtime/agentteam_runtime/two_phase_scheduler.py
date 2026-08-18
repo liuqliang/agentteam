@@ -68,6 +68,7 @@ from .decision_runtime import (
 )
 from .independent_review import (
     IndependentReviewError,
+    MILESTONE_REVIEW_SCHEMA_VERSION,
     build_review_dispatch_contract,
     classify_independent_review_attempt,
     is_independent_reviewer_task,
@@ -77,6 +78,7 @@ from .independent_review import (
 from .review_context import (
     ReviewContextError,
     build_review_context,
+    load_review_context_binding,
     publish_review_context,
 )
 from .experiment_controller import (
@@ -3256,7 +3258,15 @@ class TwoPhaseFileScheduler:
         self._apply_independent_review_authorization(
             task["task_id"], review["recommendation"]
         )
-        return published
+        review_context_evidence = _retained_review_context_evidence(contract)
+        return {
+            **published,
+            **(
+                {"review_context_evidence": review_context_evidence}
+                if review_context_evidence is not None
+                else {}
+            ),
+        }
 
     def _apply_independent_review_authorization(self, review_task_id, recommendation):
         allowed_roles = {
@@ -4996,6 +5006,51 @@ def _persisted_cgroup_populated(control_group):
     return None
 
 
+def _retained_review_context_evidence(dispatch_contract):
+    """Return additive report evidence for a validated milestone context.
+
+    Task-shaped ``independent_semantic_review.v1`` dispatches deliberately
+    return no evidence here.  This keeps the historical review path unchanged
+    while allowing v2 milestone reviews to retain the bounded package metrics
+    used by paired validation.
+    """
+    if (
+        not isinstance(dispatch_contract, dict)
+        or dispatch_contract.get("schema_version")
+        != MILESTONE_REVIEW_SCHEMA_VERSION
+    ):
+        return None
+    context_path = dispatch_contract.get("review_context_artifact_path") or (
+        dispatch_contract.get("review_context_path")
+    )
+    context_sha256 = dispatch_contract.get("review_context_sha256")
+    final_commit = dispatch_contract.get(
+        "review_context_final_integration_commit"
+    )
+    try:
+        context = load_review_context_binding(
+            context_path,
+            final_integration_commit=final_commit,
+            context_sha256=context_sha256,
+        )
+        package_bytes = Path(context_path).stat().st_size
+    except (OSError, ReviewContextError) as exc:
+        raise IndependentReviewError(
+            f"retained milestone review context evidence is unavailable: {exc}"
+        ) from exc
+    summary = context["summary"]
+    return {
+        "evidence_schema_version": "review_context_evidence.v1",
+        "review_context_schema_version": context["schema_version"],
+        "review_context_path": str(Path(context_path).resolve()),
+        "review_context_sha256": context_sha256,
+        "final_integration_commit": final_commit,
+        "package_bytes": package_bytes,
+        "reviewed_file_count": summary["reviewed_file_count"],
+        "reviewed_task_count": summary["reviewed_task_count"],
+    }
+
+
 def _systemd_show(command, properties):
     full_command = list(command)
     for prop in properties:
@@ -5438,6 +5493,15 @@ def _operator_task_report(step, result):
         ),
         "independent_review_authorization": deepcopy(
             result.get("independent_review_authorization")
+        ),
+        **(
+            {
+                "review_context_evidence": deepcopy(
+                    result["review_context_evidence"]
+                )
+            }
+            if isinstance(result.get("review_context_evidence"), dict)
+            else {}
         ),
         "risks": _operator_semantic_review_risks(result),
         "merge_recommendation": _operator_merge_recommendation(result, operator_summary),
