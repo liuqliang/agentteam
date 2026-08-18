@@ -761,6 +761,93 @@ class ReportingMixin:
             )
 
 
+    def test_run_status_summary_projects_latest_retained_independent_review(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            work_root = tmp_path / "work"
+            run_dir = work_root / "runs" / "review-run"
+            _write_json(
+                run_dir / "state" / "two_phase_scheduler_state.json",
+                {
+                    "scheduler_status": "idle",
+                    "backlog": {"items": []},
+                    "inflight_attempts": [],
+                    "steps": [
+                        {
+                            "step_status": "processed",
+                            "validation_status": "accepted",
+                            "result": {
+                                "independent_review": {
+                                    "recommendation": "accept",
+                                    "reviewed_task_id": "TASK-IMPLEMENT-001",
+                                    "reviewed_attempt_id": "TASK-IMPLEMENT-001-ATTEMPT-001",
+                                },
+                                "independent_review_decision_id": "DEC-review-earlier",
+                            },
+                        },
+                        {
+                            "step_status": "processed",
+                            "validation_status": "accepted",
+                            "result": {
+                                "independent_review": {
+                                    "recommendation": "repair",
+                                    "reviewed_task_id": "TASK-IMPLEMENT-002",
+                                    "reviewed_attempt_id": "TASK-IMPLEMENT-002-ATTEMPT-001",
+                                },
+                                "independent_review_decision_id": "DEC-review-latest",
+                            },
+                        },
+                    ],
+                },
+            )
+            profile = {"project_key": "fixture", "work_root": str(work_root)}
+
+            summary = _build_run_status_summary(profile, run_dir)
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                _write_status_text(summary)
+
+            self.assertEqual(
+                summary["independent_review"],
+                {
+                    "recommendation": "repair",
+                    "reviewed_task_id": "TASK-IMPLEMENT-002",
+                    "reviewed_attempt_id": "TASK-IMPLEMENT-002-ATTEMPT-001",
+                    "decision_id": "DEC-review-latest",
+                },
+            )
+            self.assertIn(
+                "independent_review: recommendation=repair reviewed_task=TASK-IMPLEMENT-002 "
+                "reviewed_attempt=TASK-IMPLEMENT-002-ATTEMPT-001 decision_id=DEC-review-latest",
+                stdout.getvalue(),
+            )
+
+
+    def test_run_status_summary_omits_independent_review_without_retained_review(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            work_root = tmp_path / "work"
+            run_dir = work_root / "runs" / "no-review-run"
+            _write_json(
+                run_dir / "state" / "two_phase_scheduler_state.json",
+                {
+                    "scheduler_status": "idle",
+                    "backlog": {"items": []},
+                    "inflight_attempts": [],
+                    "steps": [],
+                },
+            )
+            profile = {"project_key": "fixture", "work_root": str(work_root)}
+
+            summary = _build_run_status_summary(profile, run_dir)
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                _write_status_text(summary)
+
+            self.assertNotIn("independent_review", summary)
+            self.assertNotIn("independent_review:", stdout.getvalue())
+
+
     def test_run_status_summary_preserves_token_usage_source_and_unavailable_reason(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

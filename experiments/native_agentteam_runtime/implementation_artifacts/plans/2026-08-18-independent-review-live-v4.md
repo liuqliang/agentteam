@@ -1,6 +1,6 @@
 # Independent Review Live Test v4
 
-Status: frozen for corrected-schema execution.
+Status: completed; the reviewer accepted the exact integrated candidate.
 
 ## Decision
 
@@ -31,3 +31,12 @@ constant string fields.
 
 Any provider, schema, identity, lineage, verification, or persistence failure
 remains a failed result. Run state must not be edited after execution.
+
+## Recorded Outcome
+
+The corrected-schema run completed without retries. The independent reviewer
+accepted integration code state `22ca14157731f7e387160a16fd16f8f0eee733ac`,
+and the runtime retained both review record `REV-a7575b129b416323273fb474`
+and decision `DEC-review-a7575b129b416323273fb474`. See
+`implementation_artifacts/reports/2026-08-18-independent-review-live-v4-result.md`
+for the verification and provider-usage evidence.

@@ -8590,6 +8590,7 @@ def _build_run_status_summary(profile, run_dir):
         "tasks": task_counts,
         "integration": integration_counts,
         "evidence": _status_evidence_counts(state),
+        "independent_review": _status_latest_independent_review(state),
         "integration_baseline": _paths_integration_baseline(run_dir, state),
         "inflight": _status_inflight_attempts(state),
         "inactive_inflight": _status_inactive_inflight_attempts(state),
@@ -8605,6 +8606,8 @@ def _build_run_status_summary(profile, run_dir):
         "run_dir": str(run_dir),
         **projection_metadata,
     }
+    if summary["independent_review"] is None:
+        summary.pop("independent_review")
     gate_summary = _post_backlog_gate_summary(profile, run_dir)
     if gate_summary is not None:
         summary["post_backlog_gates"] = gate_summary
@@ -12899,6 +12902,7 @@ def _write_status_text(summary):
         ),
         f"integration: {summary['integration']['blocked']} blocked",
         *_status_evidence_lines(summary.get("evidence")),
+        *_status_independent_review_lines(summary.get("independent_review")),
         f"integration_baseline_branch: {summary['integration_baseline'].get('branch') or 'none'}",
         f"integration_baseline_status: {summary['integration_baseline'].get('status') or 'unknown'}",
         f"integration_baseline_head: {summary['integration_baseline'].get('head_sha') or 'unknown'}",
@@ -13247,6 +13251,53 @@ def _status_evidence_lines(evidence):
         if evidence.get(status, 0)
     ]
     return [f"evidence: {', '.join(parts)}"] if parts else []
+
+
+def _status_latest_independent_review(state):
+    """Return the latest scheduler-accepted retained independent review."""
+    steps = state.get("steps") if isinstance(state, dict) else None
+    if not isinstance(steps, list):
+        return None
+    for step in reversed(steps):
+        if not isinstance(step, dict):
+            continue
+        if step.get("step_status") != "processed" or step.get("validation_status") != "accepted":
+            continue
+        result = step.get("result")
+        review = result.get("independent_review") if isinstance(result, dict) else None
+        if not isinstance(review, dict):
+            continue
+        recommendation = review.get("recommendation")
+        reviewed_task_id = review.get("reviewed_task_id")
+        reviewed_attempt_id = review.get("reviewed_attempt_id")
+        if (
+            recommendation not in {"accept", "repair", "replan", "escalate_l3"}
+            or not isinstance(reviewed_task_id, str)
+            or not reviewed_task_id
+            or not isinstance(reviewed_attempt_id, str)
+            or not reviewed_attempt_id
+        ):
+            continue
+        decision_id = result.get("independent_review_decision_id")
+        return {
+            "recommendation": recommendation,
+            "reviewed_task_id": reviewed_task_id,
+            "reviewed_attempt_id": reviewed_attempt_id,
+            "decision_id": decision_id if isinstance(decision_id, str) and decision_id else None,
+        }
+    return None
+
+
+def _status_independent_review_lines(review):
+    if not isinstance(review, dict):
+        return []
+    return [
+        "independent_review: "
+        f"recommendation={review['recommendation']} "
+        f"reviewed_task={review['reviewed_task_id']} "
+        f"reviewed_attempt={review['reviewed_attempt_id']} "
+        f"decision_id={review.get('decision_id') or 'unknown'}"
+    ]
 
 
 def _status_integration_counts(snapshot):
