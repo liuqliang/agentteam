@@ -1539,9 +1539,13 @@ class AgentTeamFullModeAdapter:
             )
         grounding_binding = None
         grounding_handoff = None
-        if request.protocol["environment"].get("benchmark_risk_target"):
+        benchmark_risk_target = request.protocol["environment"].get(
+            "benchmark_risk_target"
+        )
+        if benchmark_risk_target == "L2":
             grounding_binding = satisfy_repo_map_with_controller_handoff(
-                authored["taskpack_dir"]
+                authored["taskpack_dir"],
+                implementation_risk_target=benchmark_risk_target,
             )
             grounded_taskpack = load_taskpack(authored["taskpack_dir"])
             implementation_tasks = [
@@ -1549,16 +1553,11 @@ class AgentTeamFullModeAdapter:
                 for item in grounded_taskpack["backlog"].get("items", [])
                 if isinstance(item, dict)
                 and item.get("required_role") == "implementation_worker"
-                and grounding_binding["producer_task_id"]
-                in item.get("depends_on", [])
             ]
             if not implementation_tasks:
                 raise ExperimentModeError(
-                    "controller grounding requires a dependent implementation task"
+                    "controller grounding requires an implementation task"
                 )
-            grounding_binding["dependent_task_ids"] = [
-                item["task_id"] for item in implementation_tasks
-            ]
             grounding_handoff = build_deterministic_repo_map_handoff(
                 request.project_root,
                 Path(request.run_dir) / "controller-grounding",

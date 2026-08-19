@@ -9131,8 +9131,8 @@ class ExperimentModeAdapterTests(unittest.TestCase):
                     verification_command=kwargs["verification_profile"][
                         "correctness"
                     ]["command"],
-                    role_routing=True,
-                    risk_target="L2",
+                    role_routing=False,
+                    risk_target="L1",
                 )
                 backlog_path = Path(result["taskpack_dir"]) / "backlog.json"
                 backlog = json.loads(backlog_path.read_text(encoding="utf-8"))
@@ -9170,12 +9170,24 @@ class ExperimentModeAdapterTests(unittest.TestCase):
                 backlog = json.loads(
                     (frozen_dir / "backlog.json").read_text(encoding="utf-8")
                 )
-                repo_task = next(
+                repo_tasks = [
                     item
                     for item in backlog["items"]
                     if item["required_role"] == "repo_map_agent"
-                )
-                observed["repo_task_status"] = repo_task["backlog_status"]
+                ]
+                implementation_tasks = [
+                    item
+                    for item in backlog["items"]
+                    if item["required_role"] == "implementation_worker"
+                ]
+                observed["repo_task_count"] = len(repo_tasks)
+                observed["repo_task_status"] = repo_tasks[0]["backlog_status"]
+                observed["implementation_risks"] = [
+                    item["risk_target"] for item in implementation_tasks
+                ]
+                observed["implementation_dependencies"] = [
+                    item["depends_on"] for item in implementation_tasks
+                ]
                 runtime_dir = Path(kwargs["run_root"]) / manifest["taskpack_id"]
                 artifact_manifest = json.loads(
                     (runtime_dir / "runtime_artifacts" / "manifest.json").read_text(
@@ -9207,7 +9219,16 @@ class ExperimentModeAdapterTests(unittest.TestCase):
                     AgentTeamFullModeAdapter()
                 )
 
+            self.assertEqual(observed["repo_task_count"], 1)
             self.assertEqual(observed["repo_task_status"], "done")
+            self.assertEqual(observed["implementation_risks"], ["L2", "L2"])
+            self.assertEqual(
+                observed["implementation_dependencies"],
+                [
+                    ["TASK-CONTROLLER-REPO-MAP"],
+                    ["TASK-CONTROLLER-REPO-MAP"],
+                ],
+            )
             self.assertEqual(
                 observed["artifact"]["artifact_origin"],
                 "controller_seeded",

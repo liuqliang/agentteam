@@ -649,6 +649,117 @@ class ContractsMixin:
                 "accepted",
             )
 
+    def test_controller_grounding_creates_missing_repo_map_prerequisite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = tmp_path / "repo"
+            _init_repo(repo)
+            result = draft_taskpack_files(
+                project_root=repo,
+                goal="Implement the next bounded feature in the repository.",
+                draft_root=tmp_path / "drafts",
+                taskpack_id="controller-created-handoff",
+                write_scope=["src/"],
+                role_routing=False,
+                risk_target="L1",
+            )
+
+            binding = taskpack_module.satisfy_repo_map_with_controller_handoff(
+                result["taskpack_dir"],
+                implementation_risk_target="L2",
+            )
+
+            loaded = load_taskpack(result["taskpack_dir"])
+            items = loaded["backlog"]["items"]
+            producer = next(
+                item
+                for item in items
+                if item["task_id"] == binding["producer_task_id"]
+            )
+            implementation = next(
+                item
+                for item in items
+                if item["required_role"] == "implementation_worker"
+            )
+            self.assertTrue(binding["created_producer"])
+            self.assertEqual(binding["removed_task_count"], 0)
+            self.assertEqual(producer["required_role"], "repo_map_agent")
+            self.assertEqual(producer["backlog_status"], "done")
+            self.assertEqual(implementation["risk_target"], "L2")
+            self.assertEqual(
+                implementation["depends_on"],
+                [producer["task_id"]],
+            )
+            self.assertIn(
+                taskpack_module.REPO_MAP_HANDOFF_PATH,
+                implementation["input_artifacts"],
+            )
+            self.assertEqual(
+                validate_taskpack(result["taskpack_dir"])["status"],
+                "accepted",
+            )
+
+    def test_controller_grounding_collapses_multiple_repo_map_prerequisites(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = tmp_path / "repo"
+            _init_repo(repo)
+            result = draft_taskpack_files(
+                project_root=repo,
+                goal="Implement the next bounded feature in the repository.",
+                draft_root=tmp_path / "drafts",
+                taskpack_id="controller-collapsed-handoff",
+                write_scope=["src/"],
+            )
+            backlog_path = Path(result["taskpack_dir"]) / "backlog.json"
+            backlog = json.loads(backlog_path.read_text(encoding="utf-8"))
+            producer = next(
+                item
+                for item in backlog["items"]
+                if item["required_role"] == "repo_map_agent"
+            )
+            duplicate = copy.deepcopy(producer)
+            duplicate["task_id"] = "TASK-CONTROLLER-COLLAPSED-REPO-MAP-2"
+            implementation = next(
+                item
+                for item in backlog["items"]
+                if item["required_role"] == "implementation_worker"
+            )
+            implementation["depends_on"] = [duplicate["task_id"]]
+            backlog["items"].insert(1, duplicate)
+            backlog_path.write_text(
+                json.dumps(backlog, sort_keys=True),
+                encoding="utf-8",
+            )
+
+            binding = taskpack_module.satisfy_repo_map_with_controller_handoff(
+                result["taskpack_dir"]
+            )
+
+            loaded = load_taskpack(result["taskpack_dir"])
+            items = loaded["backlog"]["items"]
+            producers = [
+                item
+                for item in items
+                if item["required_role"] == "repo_map_agent"
+            ]
+            implementation = next(
+                item
+                for item in items
+                if item["required_role"] == "implementation_worker"
+            )
+            self.assertFalse(binding["created_producer"])
+            self.assertEqual(binding["removed_task_count"], 1)
+            self.assertEqual(len(producers), 1)
+            self.assertEqual(
+                implementation["depends_on"],
+                [binding["producer_task_id"]],
+            )
+            self.assertEqual(
+                validate_taskpack(result["taskpack_dir"])["status"],
+                "accepted",
+            )
+
 
     def test_build_taskpack_runtime_args_passes_initial_integration_base_ref(self):
         with tempfile.TemporaryDirectory() as tmp:

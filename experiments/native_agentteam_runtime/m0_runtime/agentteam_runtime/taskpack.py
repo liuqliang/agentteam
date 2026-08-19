@@ -469,46 +469,210 @@ def reuse_repo_map_handoff_in_taskpack(taskpack_dir, handoff_path=REPO_MAP_HANDO
 def satisfy_repo_map_with_controller_handoff(
     taskpack_dir,
     handoff_path=REPO_MAP_HANDOFF_PATH,
+    *,
+    implementation_risk_target="L2",
 ):
-    """Mark one model repo-map prerequisite as controller-grounded."""
+    """Normalize model-authored repo-map topology to one controller producer."""
 
     taskpack_dir = Path(taskpack_dir).resolve()
     handoff_path = _normalize_repo_relative_artifact_path(
         handoff_path,
         "repo_map_handoff_path",
     )
+    if implementation_risk_target not in REPO_MAP_REQUIRED_RISK_TARGETS:
+        raise TaskpackValidationError(
+            "controller grounding requires an L2 implementation risk target"
+        )
     loaded = load_taskpack(taskpack_dir)
+    taskpack = loaded["taskpack"]
+    agent_pool = loaded["agent_pool"]
     backlog = loaded["backlog"]
+    verification = loaded["verification"]
+    items = backlog.get("items", [])
+    implementation_items = [
+        item
+        for item in items
+        if isinstance(item, dict)
+        and item.get("required_role") == DEFAULT_WORKER_ROLE
+        and not _is_repo_map_backlog_item(item)
+    ]
+    if not implementation_items:
+        raise TaskpackValidationError(
+            "controller grounding requires an implementation_worker task"
+        )
     repo_map_items = [
         item
-        for item in backlog.get("items", [])
+        for item in items
         if isinstance(item, dict) and _is_repo_map_backlog_item(item)
     ]
-    if len(repo_map_items) != 1:
-        raise TaskpackValidationError(
-            "controller grounding requires exactly one repo_map task"
+    repo_map_task_ids = {
+        item.get("task_id")
+        for item in repo_map_items
+        if _is_non_empty_string(item.get("task_id"))
+    }
+    if repo_map_items:
+        repo_map_item = repo_map_items[0]
+    else:
+        existing_ids = {
+            item.get("task_id")
+            for item in items
+            if isinstance(item, dict)
+        }
+        producer_task_id = "TASK-CONTROLLER-REPO-MAP"
+        suffix = 2
+        while producer_task_id in existing_ids:
+            producer_task_id = f"TASK-CONTROLLER-REPO-MAP-{suffix}"
+            suffix += 1
+        repo_map_item = {
+            "task_id": producer_task_id,
+            "milestone_id": (
+                implementation_items[0].get("milestone_id")
+                or "CONTROLLER-GROUNDING"
+            ),
+            "objective": (
+                "Provide deterministic repository grounding for the "
+                "implementation tasks in this taskpack."
+            ),
+            "work_type": "repository_mapping",
+            "goal_alignment": (
+                "Controller-owned grounding preserves the authored implementation "
+                "objectives while supplying bounded repository evidence."
+            ),
+            "required_deliverables": [
+                "repository_understanding_summary",
+                "relevant_files_and_entry_points",
+                "repo_map_handoff",
+                "verification_candidates",
+                "implementation_risks",
+            ],
+            "backlog_status": "done",
+            "risk_target": "L0",
+            "depends_on": [],
+            "read_scope": ["."],
+            "write_scope": [".agentteam/generated/"],
+            "expected_output_artifacts": [handoff_path],
+            "required_role": REPO_MAP_ROLE,
+            "blockers": [],
+        }
+
+    producer_task_id = repo_map_item["task_id"]
+    repo_map_task_ids.add(producer_task_id)
+    repo_map_item.update(
+        {
+            "backlog_status": "done",
+            "risk_target": "L0",
+            "depends_on": [],
+            "expected_output_artifacts": [handoff_path],
+            "required_role": REPO_MAP_ROLE,
+            "blockers": [],
+        }
+    )
+    _append_unique_string(
+        repo_map_item,
+        "required_deliverables",
+        "repo_map_handoff",
+    )
+    if not isinstance(repo_map_item.get("write_scope"), list):
+        repo_map_item["write_scope"] = []
+    if ".agentteam/generated/" not in repo_map_item["write_scope"]:
+        repo_map_item["write_scope"].append(".agentteam/generated/")
+
+    retained_items = [
+        item
+        for item in items
+        if not (
+            isinstance(item, dict)
+            and _is_repo_map_backlog_item(item)
+            and item is not repo_map_item
         )
-    repo_map_item = repo_map_items[0]
-    output_artifacts = repo_map_item.get("expected_output_artifacts", [])
-    if handoff_path not in output_artifacts:
-        raise TaskpackValidationError(
-            "controller grounding repo_map task does not produce the handoff"
-        )
-    repo_map_item["backlog_status"] = "done"
+    ]
+    if repo_map_item not in retained_items:
+        retained_items.insert(0, repo_map_item)
+    for item in retained_items:
+        if not isinstance(item, dict) or item is repo_map_item:
+            continue
+        dependencies = []
+        for dependency in item.get("depends_on", []):
+            normalized = (
+                producer_task_id
+                if dependency in repo_map_task_ids
+                else dependency
+            )
+            if normalized not in dependencies:
+                dependencies.append(normalized)
+        item["depends_on"] = dependencies
+        if item in implementation_items:
+            item["risk_target"] = implementation_risk_target
+            if producer_task_id not in item["depends_on"]:
+                item["depends_on"].append(producer_task_id)
+            _append_unique_string(item, "input_artifacts", handoff_path)
+            _append_unique_string(
+                item,
+                "required_deliverables",
+                "repo_map_handoff",
+            )
+
+    backlog["items"] = retained_items
+    _ensure_controller_repo_map_agent(agent_pool)
+    _write_json(taskpack_dir / "agent_pool.json", agent_pool)
     _write_json(taskpack_dir / "backlog.json", backlog)
     (taskpack_dir / "README.md").write_text(
         _render_readme(
-            loaded["taskpack"],
+            taskpack,
             backlog,
-            loaded["verification"],
+            verification,
         ),
         encoding="utf-8",
     )
     return {
         "status": "controller_grounded",
         "handoff_path": handoff_path,
-        "producer_task_id": repo_map_item["task_id"],
+        "producer_task_id": producer_task_id,
+        "dependent_task_ids": [
+            item["task_id"] for item in implementation_items
+        ],
+        "created_producer": not repo_map_items,
+        "removed_task_count": max(0, len(repo_map_items) - 1),
+        "implementation_risk_target": implementation_risk_target,
     }
+
+
+def _ensure_controller_repo_map_agent(agent_pool):
+    agents = agent_pool.get("agents")
+    if not isinstance(agents, list):
+        return
+    if not any(
+        isinstance(agent, dict) and agent.get("role") == REPO_MAP_ROLE
+        for agent in agents
+    ):
+        existing_ids = {
+            agent.get("agent_id")
+            for agent in agents
+            if isinstance(agent, dict)
+        }
+        agent_id = "agent-repo-map-controller"
+        suffix = 2
+        while agent_id in existing_ids:
+            agent_id = f"agent-repo-map-controller-{suffix}"
+            suffix += 1
+        agents.insert(
+            0,
+            {
+                "agent_id": agent_id,
+                "role": REPO_MAP_ROLE,
+                "status": "idle",
+                "inbox_path": f"mailboxes/{agent_id}/inbox.jsonl",
+                "outbox_path": f"mailboxes/{agent_id}/outbox.jsonl",
+            },
+        )
+    profiles = agent_pool.get("role_runtime_profiles")
+    if isinstance(profiles, dict) and REPO_MAP_ROLE not in profiles:
+        worker_profile = profiles.get(DEFAULT_WORKER_ROLE)
+        profiles[REPO_MAP_ROLE] = (
+            dict(worker_profile)
+            if isinstance(worker_profile, dict)
+            else {"adapter": "codex"}
+        )
 
 
 def draft_deterministic_taskpack_skeleton(
