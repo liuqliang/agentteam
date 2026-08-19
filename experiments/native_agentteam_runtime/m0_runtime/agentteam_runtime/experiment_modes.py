@@ -79,6 +79,9 @@ from .taskpack import (
 
 
 MODE_RESULT_SCHEMA_VERSION = "experiment_mode_lifecycle_result.v1"
+ADAPTER_RESULT_CHECKPOINT_SCHEMA_VERSION = (
+    "experiment_adapter_result_checkpoint.v1"
+)
 _CANDIDATE_TEST_PATH_CLASSIFICATION = "public_conventional_test_paths.v1"
 _TEST_DIRECTORY_COMPONENTS = frozenset(
     {"test", "tests", "__tests__", "spec", "specs"}
@@ -583,6 +586,61 @@ class ExperimentModeController:
             )
             recovery_status = _reconcile_mode_invocations(request)
             if recovery_status == "terminal_ready":
+                adapter_result = _load_adapter_result_checkpoint(
+                    request,
+                    sequence["attempt_index"],
+                )
+                if adapter_result is not None:
+                    try:
+                        invocation_set_reference = (
+                            publish_registered_model_invocation_set_reference(
+                                request.authority_root,
+                                request.run_manifest["experiment_run_id"],
+                            )
+                        )
+                        invocation_manifest = (
+                            load_model_invocation_set_reference(
+                                invocation_set_reference,
+                                request.authority_root,
+                            )
+                        )
+                        invocation_count = sum(
+                            len(item["invocation_ids"])
+                            for item in invocation_manifest["invocation_sets"]
+                        )
+                        mode_result = _normalize_mode_result(
+                            request,
+                            mode,
+                            adapter_result,
+                            authoritative_invocation_count=invocation_count,
+                        )
+                        finalized = self.common_finalizer(
+                            request=request,
+                            mode_result=copy.deepcopy(mode_result),
+                            invocation_set_reference=copy.deepcopy(
+                                invocation_set_reference
+                            ),
+                        )
+                        if not isinstance(finalized, dict):
+                            raise ExperimentModeError(
+                                "common experiment finalizer returned an invalid result"
+                            )
+                    except Exception as recovery_error:
+                        _publish_failure_finalization_diagnostic(
+                            request,
+                            original_error=error,
+                            finalizer_error=recovery_error,
+                        )
+                        raise ExperimentModeError(
+                            "interrupted adapter result finalization failed"
+                        ) from recovery_error
+                    _complete_mode_execution(
+                        self.mode_sequence_root,
+                        self.protocol,
+                        self.run_manifest,
+                        sealed_result=finalized["sealed_result"],
+                    )
+                    return finalized
                 recovered = self._finalize_adapter_failure(
                     request,
                     mode,
@@ -613,6 +671,11 @@ class ExperimentModeController:
         result = None
         try:
             adapter_result = adapter.execute(request)
+            _publish_adapter_result_checkpoint(
+                request,
+                sequence["attempt_index"],
+                adapter_result,
+            )
             try:
                 invocation_set_reference = (
                     publish_registered_model_invocation_set_reference(
@@ -805,6 +868,78 @@ class ExperimentModeController:
                 finalizer_error=finalizer_error,
             )
             return None
+
+
+def _adapter_result_checkpoint_path(request, attempt_index):
+    if (
+        not isinstance(attempt_index, int)
+        or isinstance(attempt_index, bool)
+        or attempt_index < 1
+    ):
+        raise ExperimentModeError(
+            "experiment adapter result checkpoint attempt is invalid"
+        )
+    return (
+        Path(request.run_dir)
+        / "results"
+        / "adapter-result-checkpoints"
+        / f"attempt-{attempt_index:04d}.json"
+    )
+
+
+def _publish_adapter_result_checkpoint(
+    request,
+    attempt_index,
+    adapter_result,
+):
+    if not isinstance(adapter_result, dict):
+        raise ExperimentModeError("mode adapter result must be an object")
+    payload = {
+        "schema_version": ADAPTER_RESULT_CHECKPOINT_SCHEMA_VERSION,
+        "experiment_run_id": request.run_manifest["experiment_run_id"],
+        "run_manifest_sha256": canonical_json_sha256(request.run_manifest),
+        "mode": request.run_manifest["mode"],
+        "attempt_index": attempt_index,
+        "adapter_result": copy.deepcopy(adapter_result),
+    }
+    publish_immutable_json(
+        _adapter_result_checkpoint_path(request, attempt_index),
+        payload,
+        label="experiment adapter result checkpoint",
+    )
+    return payload
+
+
+def _load_adapter_result_checkpoint(request, attempt_index):
+    path = _adapter_result_checkpoint_path(request, attempt_index)
+    if not path.exists() and not path.is_symlink():
+        return None
+    if path.is_symlink() or not path.is_file():
+        raise ExperimentModeError(
+            "experiment adapter result checkpoint is unsafe"
+        )
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ExperimentModeError(
+            "experiment adapter result checkpoint is unreadable"
+        ) from exc
+    if (
+        not isinstance(payload, dict)
+        or payload.get("schema_version")
+        != ADAPTER_RESULT_CHECKPOINT_SCHEMA_VERSION
+        or payload.get("experiment_run_id")
+        != request.run_manifest["experiment_run_id"]
+        or payload.get("run_manifest_sha256")
+        != canonical_json_sha256(request.run_manifest)
+        or payload.get("mode") != request.run_manifest["mode"]
+        or payload.get("attempt_index") != attempt_index
+        or not isinstance(payload.get("adapter_result"), dict)
+    ):
+        raise ExperimentModeError(
+            "experiment adapter result checkpoint is invalid"
+        )
+    return copy.deepcopy(payload["adapter_result"])
 
 
 def _publish_failure_finalization_diagnostic(

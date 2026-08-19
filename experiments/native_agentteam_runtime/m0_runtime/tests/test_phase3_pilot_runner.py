@@ -965,6 +965,29 @@ index b859599..f06e5bb 100644
             ["/bound/python", "-c", "pass"],
         )
 
+    def test_production_executor_reenters_active_mode_recovery(self):
+        executor = object.__new__(Phase3ProductionExecutor)
+        entry = {
+            "entry_id": "fixture--r0--agentteam_direct",
+            "instance_id": "fixture",
+            "mode": "agentteam_direct",
+            "repetition_index": 0,
+        }
+        expected = {"terminal_status": "completed"}
+        with tempfile.TemporaryDirectory() as temporary, patch.object(
+            executor,
+            "_run_dir",
+            return_value=Path(temporary),
+        ), patch.object(
+            executor,
+            "execute",
+            return_value=expected,
+        ) as execute:
+            recovered = executor.recover(entry, 2)
+
+        self.assertEqual(recovered, expected)
+        execute.assert_called_once_with(entry, 2)
+
     def test_production_executor_skips_official_evaluator_after_infrastructure_failure(self):
         executor = object.__new__(Phase3ProductionExecutor)
         executor.sandbox_configuration = {}

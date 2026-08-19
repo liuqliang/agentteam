@@ -481,7 +481,7 @@ class Phase3ProductionExecutor:
         )
         return self._terminal_result(entry, run_dir, score)
 
-    def recover(self, entry, _attempt_index=0):
+    def recover(self, entry, attempt_index=0):
         run_dir = self._run_dir(entry)
         official_path = run_dir / "results" / "official-score.json"
         failure_path = run_dir / "results" / "official-evaluator-failure.json"
@@ -536,7 +536,7 @@ class Phase3ProductionExecutor:
                 label="Phase 3 official score",
             )
             return self._terminal_result(entry, run_dir, score)
-        return None
+        return self.execute(entry, attempt_index)
 
     @staticmethod
     def _publish_evaluator_failure(run_dir, error, *, wall_time_seconds):

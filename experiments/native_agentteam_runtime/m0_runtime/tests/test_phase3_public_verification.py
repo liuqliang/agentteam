@@ -184,7 +184,7 @@ class Phase3PublicVerificationTests(unittest.TestCase):
                     authority,
                     ["python3", "-c", "print('ok')"],
                 )[1:],
-                ["-c", "print('ok')"],
+                ["-B", "-c", "print('ok')"],
             )
 
     def test_authority_rejects_dependency_tree_drift(self):

@@ -7012,6 +7012,88 @@ class ExperimentModeAdapterTests(unittest.TestCase):
                 "registered model invocation is non-terminal",
             )
 
+    def test_interrupted_mode_finalizes_checkpoint_without_relaunching_adapter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = self._fixture(tmp, "single_codex")
+            adapter = SingleCodexModeAdapter()
+            adapter_result = {
+                "terminal_status": "completed",
+                "candidate_workspace": str(fixture["snapshot"]),
+                "taskpack": None,
+                "adapter_output": {"returncode": 0},
+            }
+            adapter.execute = Mock(return_value=adapter_result)
+            invocation_reference = {"sha256": "a" * 64}
+            invocation_manifest = {
+                "invocation_sets": [
+                    {"invocation_ids": ["INV-CHECKPOINT"]}
+                ]
+            }
+            controller = self._controller(fixture)
+            controller.common_finalizer = Mock(
+                side_effect=RuntimeError("simulated finalizer interruption")
+            )
+            with patch(
+                "agentteam_runtime.experiment_modes."
+                "publish_registered_model_invocation_set_reference",
+                return_value=invocation_reference,
+            ), patch(
+                "agentteam_runtime.experiment_modes."
+                "load_model_invocation_set_reference",
+                return_value=invocation_manifest,
+            ), patch(
+                "agentteam_runtime.experiment_modes."
+                "_reconcile_mode_invocations",
+                return_value="terminal_ready",
+            ):
+                with self.assertRaisesRegex(
+                    ExperimentModeError,
+                    "interrupted provider remains fenced",
+                ):
+                    controller.execute(adapter)
+
+            checkpoint = (
+                fixture["run_dir"]
+                / "results"
+                / "adapter-result-checkpoints"
+                / "attempt-0001.json"
+            )
+            self.assertTrue(checkpoint.is_file())
+            self.assertEqual(adapter.execute.call_count, 1)
+
+            recovered_result = {
+                "sealed_result": {
+                    "bundle_sha256": "b" * 64,
+                    "terminal_status": "completed",
+                    "acceptance_status": "passed",
+                }
+            }
+            recovering_controller = self._controller(fixture)
+            recovering_controller.common_finalizer = Mock(
+                return_value=recovered_result
+            )
+            adapter.execute = Mock(
+                side_effect=AssertionError("adapter was relaunched")
+            )
+            with patch(
+                "agentteam_runtime.experiment_modes."
+                "publish_registered_model_invocation_set_reference",
+                return_value=invocation_reference,
+            ), patch(
+                "agentteam_runtime.experiment_modes."
+                "load_model_invocation_set_reference",
+                return_value=invocation_manifest,
+            ), patch(
+                "agentteam_runtime.experiment_modes."
+                "_reconcile_mode_invocations",
+                return_value="terminal_ready",
+            ):
+                recovered = recovering_controller.execute(adapter)
+
+            self.assertEqual(recovered, recovered_result)
+            adapter.execute.assert_not_called()
+            recovering_controller.common_finalizer.assert_called_once()
+
     def test_resource_evidence_index_requires_every_registered_invocation(self):
         binding = approved_phase3_resource_envelope_binding()
         with tempfile.TemporaryDirectory() as tmp:

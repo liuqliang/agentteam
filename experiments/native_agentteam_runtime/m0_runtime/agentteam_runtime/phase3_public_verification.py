@@ -335,7 +335,7 @@ def public_environment_namespace_command(authority, command):
 def public_environment_host_command(authority, command):
     authority = validate_public_verification_environment(authority)
     portable = _portable_public_command(command)
-    return [authority["python"]["source_path"], *portable[1:]]
+    return [authority["python"]["source_path"], "-B", *portable[1:]]
 
 
 def public_environment_path(authority, existing_path):
