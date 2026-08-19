@@ -9134,6 +9134,27 @@ class ExperimentModeAdapterTests(unittest.TestCase):
                     role_routing=True,
                     risk_target="L2",
                 )
+                backlog_path = Path(result["taskpack_dir"]) / "backlog.json"
+                backlog = json.loads(backlog_path.read_text(encoding="utf-8"))
+                implementation = next(
+                    item
+                    for item in backlog["items"]
+                    if item["required_role"] == "implementation_worker"
+                )
+                second_implementation = copy.deepcopy(implementation)
+                second_implementation.update(
+                    {
+                        "task_id": "TASK-GROUNDED-FULL-MODE-002",
+                        "objective": "Implement the second grounded slice.",
+                        "read_scope": ["src/second.py"],
+                        "write_scope": ["src/second.py"],
+                    }
+                )
+                backlog["items"].append(second_implementation)
+                backlog_path.write_text(
+                    json.dumps(backlog, sort_keys=True),
+                    encoding="utf-8",
+                )
                 _complete_fake_experiment_invocation(
                     kwargs["author_invocation_context"],
                     project_root,
@@ -9194,6 +9215,13 @@ class ExperimentModeAdapterTests(unittest.TestCase):
             self.assertEqual(
                 result["taskpack"]["grounding"]["semantic_gaps"],
                 [],
+            )
+            self.assertEqual(
+                result["taskpack"]["grounding"]["dependent_task_ids"],
+                [
+                    "TASK-GROUNDED_FULL_MODE-001",
+                    "TASK-GROUNDED-FULL-MODE-002",
+                ],
             )
             stage_result = load_experiment_result_bundle(
                 fixture["run_dir"]

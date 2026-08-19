@@ -1552,14 +1552,20 @@ class AgentTeamFullModeAdapter:
                 and grounding_binding["producer_task_id"]
                 in item.get("depends_on", [])
             ]
-            if len(implementation_tasks) != 1:
+            if not implementation_tasks:
                 raise ExperimentModeError(
-                    "controller grounding requires one dependent implementation task"
+                    "controller grounding requires a dependent implementation task"
                 )
+            grounding_binding["dependent_task_ids"] = [
+                item["task_id"] for item in implementation_tasks
+            ]
             grounding_handoff = build_deterministic_repo_map_handoff(
                 request.project_root,
                 Path(request.run_dir) / "controller-grounding",
-                implementation_tasks[0],
+                _controller_grounding_task(
+                    grounding_binding,
+                    implementation_tasks,
+                ),
                 verification_commands=[
                     request.protocol["acceptance"]["command"]
                 ],
@@ -1661,6 +1667,36 @@ class AgentTeamFullModeAdapter:
             "taskpack": taskpack,
             "adapter_output": {},
         }
+
+
+def _controller_grounding_task(grounding_binding, implementation_tasks):
+    if len(implementation_tasks) == 1:
+        return implementation_tasks[0]
+
+    read_scope = []
+    write_scope = []
+    objectives = []
+    for item in implementation_tasks:
+        task_id = item.get("task_id")
+        objective = item.get("objective")
+        if isinstance(task_id, str) and task_id and isinstance(objective, str):
+            objectives.append(f"{task_id}: {objective}")
+        for field, target in (
+            ("read_scope", read_scope),
+            ("write_scope", write_scope),
+        ):
+            values = item.get(field)
+            if not isinstance(values, list):
+                continue
+            for value in values:
+                if isinstance(value, str) and value and value not in target:
+                    target.append(value)
+    return {
+        "task_id": grounding_binding["producer_task_id"],
+        "objective": "\n".join(objectives),
+        "read_scope": read_scope,
+        "write_scope": write_scope,
+    }
 
 
 def _normalize_runtime_launcher_output(
