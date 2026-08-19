@@ -760,6 +760,106 @@ class ContractsMixin:
                 "accepted",
             )
 
+    def test_direct_risk_normalization_removes_grounding_and_review_stages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = tmp_path / "repo"
+            _init_repo(repo)
+            result = draft_taskpack_files(
+                project_root=repo,
+                goal="Implement the next bounded feature in the repository.",
+                draft_root=tmp_path / "drafts",
+                taskpack_id="protocol-direct-routing",
+                write_scope=["src/"],
+                risk_target="L2",
+            )
+            taskpack_dir = Path(result["taskpack_dir"])
+            backlog_path = taskpack_dir / "backlog.json"
+            backlog = json.loads(backlog_path.read_text(encoding="utf-8"))
+            implementation = next(
+                item
+                for item in backlog["items"]
+                if item["required_role"] == "implementation_worker"
+            )
+            reviewer = {
+                "task_id": "TASK-PROTOCOL-DIRECT-REVIEW",
+                "milestone_id": implementation["milestone_id"],
+                "objective": "Review the integrated implementation.",
+                "work_type": "semantic_review",
+                "goal_alignment": "Review the implementation against the goal.",
+                "required_deliverables": ["independent_semantic_review"],
+                "backlog_status": "ready",
+                "risk_target": "L2",
+                "depends_on": [implementation["task_id"]],
+                "read_scope": ["src/"],
+                "write_scope": [".agentteam/generated/"],
+                "required_role": "reviewer",
+                "review_scope": "milestone",
+                "blockers": [],
+                "expected_output_artifacts": [],
+            }
+            backlog["items"].append(reviewer)
+            backlog_path.write_text(
+                json.dumps(backlog, sort_keys=True),
+                encoding="utf-8",
+            )
+            pool_path = taskpack_dir / "agent_pool.json"
+            pool = json.loads(pool_path.read_text(encoding="utf-8"))
+            pool["agents"].append(
+                {
+                    "agent_id": "agent-reviewer-1",
+                    "role": "reviewer",
+                    "status": "idle",
+                    "inbox_path": "mailboxes/agent-reviewer-1/inbox.jsonl",
+                    "outbox_path": "mailboxes/agent-reviewer-1/outbox.jsonl",
+                }
+            )
+            pool["agents"].append(
+                {
+                    "agent_id": "agent-milestone-reviewer-1",
+                    "role": "milestone_reviewer",
+                    "status": "idle",
+                    "inbox_path": (
+                        "mailboxes/agent-milestone-reviewer-1/inbox.jsonl"
+                    ),
+                    "outbox_path": (
+                        "mailboxes/agent-milestone-reviewer-1/outbox.jsonl"
+                    ),
+                }
+            )
+            pool["role_runtime_profiles"]["reviewer"] = {"adapter": "codex"}
+            pool["role_runtime_profiles"]["milestone_reviewer"] = {
+                "adapter": "codex"
+            }
+            pool_path.write_text(
+                json.dumps(pool, sort_keys=True),
+                encoding="utf-8",
+            )
+
+            routing = taskpack_module.normalize_taskpack_for_direct_risk(
+                taskpack_dir,
+                implementation_risk_target="L1",
+            )
+
+            loaded = load_taskpack(taskpack_dir)
+            items = loaded["backlog"]["items"]
+            self.assertEqual(routing["removed_repo_map_task_count"], 1)
+            self.assertEqual(routing["removed_review_task_count"], 1)
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0]["required_role"], "implementation_worker")
+            self.assertEqual(items[0]["risk_target"], "L1")
+            self.assertEqual(items[0]["depends_on"], [])
+            self.assertNotIn("input_artifacts", items[0])
+            self.assertNotIn("repo_map_handoff", items[0]["required_deliverables"])
+            self.assertEqual(
+                [agent["role"] for agent in loaded["agent_pool"]["agents"]],
+                ["implementation_worker"],
+            )
+            self.assertEqual(
+                validate_taskpack(taskpack_dir)["status"],
+                "accepted",
+            )
+
 
     def test_build_taskpack_runtime_args_passes_initial_integration_base_ref(self):
         with tempfile.TemporaryDirectory() as tmp:

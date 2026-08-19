@@ -9259,6 +9259,86 @@ class ExperimentModeAdapterTests(unittest.TestCase):
                 stage_result["implementation_reserve_violated"]
             )
 
+    def test_full_mode_enforces_protocol_direct_risk_routing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = self._fixture(
+                tmp,
+                "agentteam_full",
+                context_budget=True,
+                benchmark_risk_target="L1",
+            )
+            observed = {}
+
+            def author(project_root, goal, draft_root, **kwargs):
+                result = draft_taskpack_files(
+                    project_root=project_root,
+                    goal=goal,
+                    draft_root=draft_root,
+                    taskpack_id="direct-risk-full-mode",
+                    verification_command=kwargs["verification_profile"][
+                        "correctness"
+                    ]["command"],
+                    role_routing=True,
+                    risk_target="L2",
+                )
+                _complete_fake_experiment_invocation(
+                    kwargs["author_invocation_context"],
+                    project_root,
+                    role="taskpack_author",
+                )
+                return result
+
+            def launch(**kwargs):
+                frozen_dir = Path(kwargs["frozen_taskpack_dir"])
+                manifest = json.loads(
+                    (frozen_dir / "manifest.json").read_text(encoding="utf-8")
+                )
+                backlog = json.loads(
+                    (frozen_dir / "backlog.json").read_text(encoding="utf-8")
+                )
+                observed["items"] = backlog["items"]
+                runtime_dir = Path(kwargs["run_root"]) / manifest["taskpack_id"]
+                observed["artifact_store_exists"] = (
+                    runtime_dir / "runtime_artifacts"
+                ).exists()
+                _complete_fake_runtime_invocation(
+                    kwargs["experiment_runtime_context"],
+                    kwargs["trusted_project_root"],
+                    lifecycle_id="direct-risk-full-worker",
+                    taskpack_id=manifest["taskpack_id"],
+                )
+                return {
+                    "terminal_status": "completed",
+                    "provider_invocation_count": 2,
+                }
+
+            with self._mode_execution_boundary(), patch(
+                "agentteam_runtime.taskpack_author.draft_taskpack_from_goal",
+                side_effect=author,
+            ), patch(
+                "agentteam_runtime.agentteam._run_frozen_taskpack",
+                side_effect=launch,
+            ):
+                result = self._controller(fixture).execute(
+                    AgentTeamFullModeAdapter()
+                )
+
+            self.assertEqual(len(observed["items"]), 1)
+            self.assertEqual(
+                observed["items"][0]["required_role"],
+                "implementation_worker",
+            )
+            self.assertEqual(observed["items"][0]["risk_target"], "L1")
+            self.assertEqual(observed["items"][0]["depends_on"], [])
+            self.assertFalse(observed["artifact_store_exists"])
+            self.assertEqual(
+                result["taskpack"]["risk_routing"][
+                    "removed_repo_map_task_count"
+                ],
+                1,
+            )
+            self.assertNotIn("grounding", result["taskpack"])
+
     def test_full_mode_rejects_unusable_acceptance_profile_before_provider_registration(self):
         with tempfile.TemporaryDirectory() as tmp:
             fixture = self._fixture(tmp, "agentteam_full")

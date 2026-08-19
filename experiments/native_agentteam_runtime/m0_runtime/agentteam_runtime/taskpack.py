@@ -466,6 +466,156 @@ def reuse_repo_map_handoff_in_taskpack(taskpack_dir, handoff_path=REPO_MAP_HANDO
     }
 
 
+def normalize_taskpack_for_direct_risk(
+    taskpack_dir,
+    *,
+    implementation_risk_target,
+):
+    """Enforce protocol-owned L0/L1 routing on an authored taskpack."""
+
+    if implementation_risk_target not in DIRECT_IMPLEMENTATION_RISK_TARGETS:
+        raise TaskpackValidationError(
+            "direct routing requires an L0 or L1 implementation risk target"
+        )
+    taskpack_dir = Path(taskpack_dir).resolve()
+    loaded = load_taskpack(taskpack_dir)
+    taskpack = loaded["taskpack"]
+    agent_pool = loaded["agent_pool"]
+    backlog = loaded["backlog"]
+    verification = loaded["verification"]
+    items = backlog.get("items", [])
+    implementation_items = [
+        item
+        for item in items
+        if isinstance(item, dict)
+        and item.get("required_role") == DEFAULT_WORKER_ROLE
+        and not _is_repo_map_backlog_item(item)
+    ]
+    if not implementation_items:
+        raise TaskpackValidationError(
+            "direct routing requires an implementation_worker task"
+        )
+
+    repo_map_items = [
+        item
+        for item in items
+        if isinstance(item, dict) and _is_repo_map_backlog_item(item)
+    ]
+    review_items = [
+        item
+        for item in items
+        if isinstance(item, dict) and _is_review_backlog_item(item)
+    ]
+    removed_task_ids = {
+        item.get("task_id")
+        for item in [*repo_map_items, *review_items]
+        if _is_non_empty_string(item.get("task_id"))
+    }
+    handoff_paths = {REPO_MAP_HANDOFF_PATH}
+    for item in repo_map_items:
+        for path in item.get("expected_output_artifacts", []):
+            if _is_non_empty_string(path):
+                handoff_paths.add(path)
+
+    retained_items = [
+        item
+        for item in items
+        if item not in repo_map_items and item not in review_items
+    ]
+    implementation_ids = {
+        item.get("task_id") for item in implementation_items
+    }
+    for item in retained_items:
+        if not isinstance(item, dict):
+            continue
+        if isinstance(item.get("depends_on"), list):
+            item["depends_on"] = [
+                dependency
+                for dependency in item["depends_on"]
+                if dependency not in removed_task_ids
+            ]
+        if item.get("task_id") not in implementation_ids:
+            continue
+        item["risk_target"] = implementation_risk_target
+        if isinstance(item.get("input_artifacts"), list):
+            item["input_artifacts"] = [
+                artifact
+                for artifact in item["input_artifacts"]
+                if artifact not in handoff_paths
+            ]
+            if not item["input_artifacts"]:
+                item.pop("input_artifacts")
+        if isinstance(item.get("required_deliverables"), list):
+            item["required_deliverables"] = [
+                deliverable
+                for deliverable in item["required_deliverables"]
+                if deliverable != "repo_map_handoff"
+            ]
+
+    backlog["items"] = retained_items
+    _remove_unused_routing_agents(agent_pool, retained_items)
+    _write_json(taskpack_dir / "agent_pool.json", agent_pool)
+    _write_json(taskpack_dir / "backlog.json", backlog)
+    (taskpack_dir / "README.md").write_text(
+        _render_readme(taskpack, backlog, verification),
+        encoding="utf-8",
+    )
+    return {
+        "status": "direct_risk_normalized",
+        "implementation_risk_target": implementation_risk_target,
+        "implementation_task_ids": [
+            item["task_id"] for item in implementation_items
+        ],
+        "removed_repo_map_task_count": len(repo_map_items),
+        "removed_review_task_count": len(review_items),
+    }
+
+
+def _is_review_backlog_item(item):
+    return (
+        isinstance(item, dict)
+        and (
+            item.get("required_role") in REVIEWER_ROLE_ALIASES
+            or item.get("work_type") in REVIEW_WORK_TYPES
+        )
+    )
+
+
+def _remove_unused_routing_agents(agent_pool, retained_items):
+    used_roles = {
+        item.get("required_role")
+        for item in retained_items
+        if isinstance(item, dict)
+        and _is_non_empty_string(item.get("required_role"))
+    }
+    removable_roles = {
+        REPO_MAP_ROLE,
+        CANONICAL_REVIEWER_ROLE,
+        "milestone_reviewer",
+        *REVIEWER_ROLE_ALIASES,
+    }
+    agents = agent_pool.get("agents")
+    if isinstance(agents, list):
+        agent_pool["agents"] = [
+            agent
+            for agent in agents
+            if not (
+                isinstance(agent, dict)
+                and agent.get("role") in removable_roles - used_roles
+            )
+        ]
+    for field in (
+        "role_runtime_profiles",
+        "role_prompt_contracts",
+        "role_context_packages",
+    ):
+        role_map = agent_pool.get(field)
+        if not isinstance(role_map, dict):
+            continue
+        for role in removable_roles - used_roles:
+            role_map.pop(role, None)
+
+
 def satisfy_repo_map_with_controller_handoff(
     taskpack_dir,
     handoff_path=REPO_MAP_HANDOFF_PATH,

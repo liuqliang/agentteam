@@ -1478,6 +1478,7 @@ class AgentTeamFullModeAdapter:
             REPO_MAP_HANDOFF_PATH,
             freeze_taskpack,
             load_taskpack,
+            normalize_taskpack_for_direct_risk,
             satisfy_repo_map_with_controller_handoff,
         )
         from .taskpack_author import draft_taskpack_from_goal
@@ -1542,7 +1543,12 @@ class AgentTeamFullModeAdapter:
         benchmark_risk_target = request.protocol["environment"].get(
             "benchmark_risk_target"
         )
-        if benchmark_risk_target == "L2":
+        if benchmark_risk_target in {"L0", "L1"}:
+            grounding_binding = normalize_taskpack_for_direct_risk(
+                authored["taskpack_dir"],
+                implementation_risk_target=benchmark_risk_target,
+            )
+        elif benchmark_risk_target == "L2":
             grounding_binding = satisfy_repo_map_with_controller_handoff(
                 authored["taskpack_dir"],
                 implementation_risk_target=benchmark_risk_target,
@@ -1604,7 +1610,7 @@ class AgentTeamFullModeAdapter:
         }
         run_root = Path(request.run_dir) / "agentteam-runtime"
         grounding_record = None
-        if grounding_binding is not None:
+        if grounding_handoff is not None:
             runtime_output_dir = run_root / frozen["manifest"]["taskpack_id"]
             grounding_record = seed_runtime_artifact(
                 runtime_output_dir,
@@ -1640,12 +1646,14 @@ class AgentTeamFullModeAdapter:
             fallback_workspace=request.project_root,
         )
         result["taskpack"] = copy.deepcopy(self._frozen_taskpack)
-        if grounding_binding is not None:
+        if grounding_handoff is not None:
             result["taskpack"]["grounding"] = {
                 **grounding_binding,
                 "artifact_sha256": grounding_record["sha256"],
                 "semantic_gaps": [],
             }
+        elif grounding_binding is not None:
+            result["taskpack"]["risk_routing"] = grounding_binding
         return result
 
     def failure_context(self, request):
