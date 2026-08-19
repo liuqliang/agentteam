@@ -460,12 +460,15 @@ def _live_sandbox_configuration(pilot_root, public_environment=None):
     credentials = []
     for source, target in (
         (home / "auth.json", "/run/agentteam-credentials/codex/auth.json"),
-        (home / "config.toml", "/run/agentteam-credentials/codex/config.toml"),
     ):
         if source.is_file() and not source.is_symlink():
             credentials.append({"source": str(source), "target": target})
     environment = {
         "CODEX_HOME": "/run/agentteam-credentials/codex",
+        "MKL_NUM_THREADS": "1",
+        "NUMEXPR_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
         "PATH": "/opt/agentteam/bin:/usr/bin:/bin",
         "PYTHONDONTWRITEBYTECODE": "1",
     }

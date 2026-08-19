@@ -110,6 +110,13 @@ class Phase3PilotRunnerTests(unittest.TestCase):
     def test_live_sandbox_mounts_codex_and_matching_code_mode_host(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
+            home = root / "home"
+            codex_home = home / ".codex"
+            codex_home.mkdir(parents=True)
+            auth = codex_home / "auth.json"
+            config = codex_home / "config.toml"
+            auth.write_text("{}\n", encoding="ascii")
+            config.write_text('model = "host-default"\n', encoding="ascii")
             binary_root = root / "codex-release" / "bin"
             binary_root.mkdir(parents=True)
             codex = binary_root / "codex"
@@ -120,6 +127,9 @@ class Phase3PilotRunnerTests(unittest.TestCase):
             with patch(
                 "agentteam_runtime.phase3_live_pilot.shutil.which",
                 return_value=str(codex),
+            ), patch(
+                "agentteam_runtime.phase3_live_pilot.Path.home",
+                return_value=home,
             ):
                 configuration = _live_sandbox_configuration(root / "pilot")
 
@@ -136,6 +146,22 @@ class Phase3PilotRunnerTests(unittest.TestCase):
             configuration["environment"]["PYTHONDONTWRITEBYTECODE"],
             "1",
         )
+        self.assertEqual(
+            configuration["credential_mounts"],
+            [
+                {
+                    "source": str(auth),
+                    "target": "/run/agentteam-credentials/codex/auth.json",
+                }
+            ],
+        )
+        for name in (
+            "MKL_NUM_THREADS",
+            "NUMEXPR_NUM_THREADS",
+            "OMP_NUM_THREADS",
+            "OPENBLAS_NUM_THREADS",
+        ):
+            self.assertEqual(configuration["environment"][name], "1")
 
     def test_runtime_candidate_falls_back_to_accepted_attempt_after_rollback(self):
         with tempfile.TemporaryDirectory() as temporary:
