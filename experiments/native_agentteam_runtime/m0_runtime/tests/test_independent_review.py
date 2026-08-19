@@ -964,6 +964,141 @@ class IndependentReviewTests(unittest.TestCase):
 
             self.assertEqual(validate_taskpack(taskpack_dir)["status"], "accepted")
 
+    def test_codex_author_infers_missing_milestone_from_reviewer_dependencies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            drafts = root / "drafts"
+            _init_repo(repo)
+            result = draft_taskpack_files(
+                project_root=repo,
+                goal="Implement one substantial cross-cutting feature.",
+                draft_root=drafts,
+                taskpack_id="missing-review-milestone",
+                write_scope=["src/"],
+                risk_target="L2",
+            )
+            taskpack_dir = Path(result["taskpack_dir"])
+            loaded = load_taskpack(taskpack_dir)
+            for item in loaded["backlog"]["items"]:
+                item.pop("milestone_id", None)
+            implementation = next(
+                item
+                for item in loaded["backlog"]["items"]
+                if item["required_role"] == "implementation_worker"
+            )
+            loaded["backlog"]["items"].append(
+                {
+                    "task_id": "TASK-MILESTONE-REVIEW",
+                    "objective": "Review the completed L2 milestone once.",
+                    "work_type": "semantic_review",
+                    "review_scope": "milestone",
+                    "goal_alignment": "Check the integrated feature before source merge.",
+                    "required_deliverables": ["independent_semantic_review"],
+                    "backlog_status": "ready",
+                    "risk_target": "L1",
+                    "depends_on": [implementation["task_id"]],
+                    "read_scope": ["src/"],
+                    "write_scope": [".agentteam/generated/"],
+                    "expected_output_artifacts": [],
+                    "required_role": "reviewer",
+                    "blockers": [],
+                }
+            )
+            for name, value in (
+                ("agent_pool.json", loaded["agent_pool"]),
+                ("backlog.json", loaded["backlog"]),
+            ):
+                (taskpack_dir / name).write_text(
+                    json.dumps(value, sort_keys=True),
+                    encoding="utf-8",
+                )
+
+            _canonicalize_codex_taskpack_files(taskpack_dir)
+
+            canonical = load_taskpack(taskpack_dir)
+            tasks = {
+                item["task_id"]: item for item in canonical["backlog"]["items"]
+            }
+            reviewer = tasks["TASK-MILESTONE-REVIEW"]
+            implementation = tasks[implementation["task_id"]]
+            self.assertTrue(reviewer["milestone_id"])
+            self.assertEqual(
+                reviewer["milestone_id"],
+                implementation["milestone_id"],
+            )
+            self.assertEqual(validate_taskpack(taskpack_dir)["status"], "accepted")
+
+    def test_codex_author_does_not_merge_conflicting_review_milestones(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            drafts = root / "drafts"
+            _init_repo(repo)
+            result = draft_taskpack_files(
+                project_root=repo,
+                goal="Implement two substantial milestones.",
+                draft_root=drafts,
+                taskpack_id="conflicting-review-milestones",
+                write_scope=["src/"],
+                risk_target="L2",
+            )
+            taskpack_dir = Path(result["taskpack_dir"])
+            loaded = load_taskpack(taskpack_dir)
+            implementation = next(
+                item
+                for item in loaded["backlog"]["items"]
+                if item["required_role"] == "implementation_worker"
+            )
+            implementation["milestone_id"] = "MILESTONE-A"
+            second = copy.deepcopy(implementation)
+            second["task_id"] = "TASK-IMPLEMENTATION-B"
+            second["milestone_id"] = "MILESTONE-B"
+            loaded["backlog"]["items"].extend(
+                [
+                    second,
+                    {
+                        "task_id": "TASK-MILESTONE-REVIEW",
+                        "objective": "Review both implementation tasks.",
+                        "work_type": "semantic_review",
+                        "review_scope": "milestone",
+                        "goal_alignment": "Check both implementations.",
+                        "required_deliverables": ["independent_semantic_review"],
+                        "backlog_status": "ready",
+                        "risk_target": "L1",
+                        "depends_on": [implementation["task_id"], second["task_id"]],
+                        "read_scope": ["src/"],
+                        "write_scope": [".agentteam/generated/"],
+                        "expected_output_artifacts": [],
+                        "required_role": "reviewer",
+                        "blockers": [],
+                    },
+                ]
+            )
+            for name, value in (
+                ("agent_pool.json", loaded["agent_pool"]),
+                ("backlog.json", loaded["backlog"]),
+            ):
+                (taskpack_dir / name).write_text(
+                    json.dumps(value, sort_keys=True),
+                    encoding="utf-8",
+                )
+
+            _canonicalize_codex_taskpack_files(taskpack_dir)
+
+            canonical = load_taskpack(taskpack_dir)
+            reviewer = next(
+                item
+                for item in canonical["backlog"]["items"]
+                if item["task_id"] == "TASK-MILESTONE-REVIEW"
+            )
+            self.assertNotIn("milestone_id", reviewer)
+            with self.assertRaisesRegex(
+                TaskpackValidationError,
+                "milestone reviewer requires milestone_id",
+            ):
+                validate_taskpack(taskpack_dir)
+
     def test_taskpack_validation_rejects_existing_directory_as_output_artifact(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

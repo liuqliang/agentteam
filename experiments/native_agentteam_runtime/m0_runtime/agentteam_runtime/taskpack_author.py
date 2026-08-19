@@ -1654,6 +1654,11 @@ def _author_prompt(
         "- agent_pool contains at least one idle agent with role implementation_worker",
         "- backlog.items contains at least one ready item with required_role implementation_worker",
         (
+            "- every backlog item must include a non-empty milestone_id; a milestone reviewer and "
+            "all implementation_worker or repair_worker tasks it directly reviews must use the "
+            "same milestone_id"
+        ),
+        (
             "- do not create an independent reviewer for an L0/L1-only milestone in milestone mode; "
             "the worker self-verifies and the controller independently runs declared verification"
         ),
@@ -2198,7 +2203,55 @@ def _canonicalize_independent_review_routing(
         item["expected_output_artifacts"] = []
         item["required_deliverables"] = ["independent_semantic_review"]
 
+    if review_mode == "milestone":
+        _canonicalize_milestone_review_ids(items, review_items)
+
     _ensure_canonical_reviewer_agent(agent_pool)
+
+
+def _canonicalize_milestone_review_ids(items, review_items):
+    """Fill a missing reviewer milestone only when its dependencies make it unique."""
+    by_id = {
+        item.get("task_id"): item
+        for item in items
+        if isinstance(item, dict) and isinstance(item.get("task_id"), str)
+    }
+    for reviewer in review_items:
+        dependencies = [
+            by_id[dependency_id]
+            for dependency_id in reviewer.get("depends_on", [])
+            if dependency_id in by_id
+            and by_id[dependency_id].get("required_role")
+            in {"implementation_worker", "repair_worker"}
+        ]
+        if not dependencies:
+            continue
+
+        reviewer_milestone = reviewer.get("milestone_id")
+        dependency_milestones = {
+            item.get("milestone_id")
+            for item in dependencies
+            if isinstance(item.get("milestone_id"), str)
+            and item.get("milestone_id")
+        }
+        if isinstance(reviewer_milestone, str) and reviewer_milestone:
+            if dependency_milestones - {reviewer_milestone}:
+                continue
+            milestone_id = reviewer_milestone
+        elif len(dependency_milestones) == 1:
+            milestone_id = next(iter(dependency_milestones))
+        elif not dependency_milestones:
+            task_id = reviewer.get("task_id")
+            if not isinstance(task_id, str) or not task_id:
+                continue
+            milestone_id = f"{task_id}-MILESTONE"
+        else:
+            continue
+
+        reviewer["milestone_id"] = milestone_id
+        for item in dependencies:
+            if not item.get("milestone_id"):
+                item["milestone_id"] = milestone_id
 
 
 def _is_review_like_item(item):
