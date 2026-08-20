@@ -25,6 +25,7 @@ from agentteam_runtime.phase3_swe_evo_evaluator import (
     Phase3EvaluatorPatchRejected,
     Phase3SweEvoEvaluator,
     Phase3SweEvoEvaluatorError,
+    _ResourceBoundContainers,
     _aggregate_upstream_report,
 )
 from agentteam_runtime.phase3_public_verification import (
@@ -407,6 +408,9 @@ class Phase3PilotRunnerTests(unittest.TestCase):
             candidate.write_text("diff --git a/a b/a\n", encoding="utf-8")
             with patch.object(evaluator, "_load_row", return_value=row), patch.object(
                 evaluator, "_harness_modules", return_value=modules
+            ), patch(
+                "agentteam_runtime.phase3_swe_evo_evaluator.os.sched_getaffinity",
+                return_value={0, 1, 2, 3},
             ):
                 score = evaluator(
                     {
@@ -420,6 +424,43 @@ class Phase3PilotRunnerTests(unittest.TestCase):
             self.assertTrue(score["resolved"])
             self.assertEqual(score["image_manifest_digest"], digest)
             self.assertEqual(score["swe_style_partial_score"], 0.65)
+
+    def test_swe_evo_container_binds_and_reads_back_cpu_affinity(self):
+        captured = {}
+
+        class FakeContainer:
+            def __init__(self, values):
+                self.attrs = {
+                    "HostConfig": {
+                        "CpuPeriod": values["cpu_period"],
+                        "CpuQuota": values["cpu_quota"],
+                        "Memory": values["mem_limit"],
+                        "MemoryReservation": values["mem_reservation"],
+                        "MemorySwap": values["memswap_limit"],
+                        "PidsLimit": values["pids_limit"],
+                        "CpusetCpus": values["cpuset_cpus"],
+                    }
+                }
+
+            def reload(self):
+                return None
+
+        class FakeContainers:
+            @staticmethod
+            def create(*_args, **kwargs):
+                captured.update(kwargs)
+                return FakeContainer(kwargs)
+
+        limits = approved_phase3_resource_envelope_binding()["envelopes"][
+            "common_workload_slot"
+        ]
+        containers = _ResourceBoundContainers(
+            FakeContainers(),
+            limits,
+            cpu_affinity=[0, 1, 2, 3],
+        )
+        containers.create("image")
+        self.assertEqual(captured["cpuset_cpus"], "0,1,2,3")
 
     def test_swe_evo_evaluator_rejects_gold_drift(self):
         row = {

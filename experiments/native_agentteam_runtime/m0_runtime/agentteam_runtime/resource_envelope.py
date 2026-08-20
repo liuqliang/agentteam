@@ -27,12 +27,16 @@ from jsonschema import Draft202012Validator, FormatChecker
 LEGACY_RESOURCE_ENVELOPE_SCHEMA_VERSION = "phase3_resource_envelope.v2"
 LEGACY_RESOURCE_ENVELOPE_V3_SCHEMA_VERSION = "phase3_resource_envelope.v3"
 LEGACY_RESOURCE_ENVELOPE_V4_SCHEMA_VERSION = "phase3_resource_envelope.v4"
-RESOURCE_ENVELOPE_SCHEMA_VERSION = "phase3_resource_envelope.v5"
+LEGACY_RESOURCE_ENVELOPE_V5_SCHEMA_VERSION = "phase3_resource_envelope.v5"
+RESOURCE_ENVELOPE_SCHEMA_VERSION = "phase3_resource_envelope.v6"
 RESOURCE_EVIDENCE_SCHEMA_VERSION = "phase3_resource_evidence.v1"
 RESOURCE_PREFLIGHT_SCHEMA_VERSION = "phase3_resource_preflight.v1"
 RESOURCE_FAILURE_CLASSIFICATION = "resource_limit_exhausted"
 RESOURCE_FAIRNESS_POLICY = (
     "equal_workload_slots_with_metered_agentteam_control_plane_allowance"
+)
+CPU_AFFINITY_POLICY = (
+    "equal_workload_first_control_next_available_logical_cpus"
 )
 GIB = 1024**3
 RESOURCE_MONITOR_ACK_TIMEOUT_SECONDS = 10.0
@@ -53,6 +57,7 @@ _SHOW_PROPERTIES = (
     "MemorySwapMax",
     "ControlGroup",
 )
+_SERVICE_SHOW_PROPERTIES = (*_SHOW_PROPERTIES, "CPUAffinity")
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
 
 
@@ -73,6 +78,7 @@ def approved_phase3_resource_envelope_binding():
         control_plane_tasks_max=768,
         agentteam_mode_tasks_max=2304,
         project_tasks_max=3072,
+        cpu_affinity_policy=CPU_AFFINITY_POLICY,
     )
 
 
@@ -81,6 +87,13 @@ def supported_phase3_resource_envelope_bindings():
 
     return (
         approved_phase3_resource_envelope_binding(),
+        _phase3_resource_envelope_binding(
+            schema_version=LEGACY_RESOURCE_ENVELOPE_V5_SCHEMA_VERSION,
+            workload_tasks_max=1536,
+            control_plane_tasks_max=768,
+            agentteam_mode_tasks_max=2304,
+            project_tasks_max=3072,
+        ),
         _phase3_resource_envelope_binding(
             schema_version=LEGACY_RESOURCE_ENVELOPE_V4_SCHEMA_VERSION,
             workload_tasks_max=1024,
@@ -119,8 +132,9 @@ def _phase3_resource_envelope_binding(
     control_plane_tasks_max,
     agentteam_mode_tasks_max,
     project_tasks_max,
+    cpu_affinity_policy=None,
 ):
-    return {
+    binding = {
         "schema_version": schema_version,
         "fairness_policy": RESOURCE_FAIRNESS_POLICY,
         "failure_classification": RESOURCE_FAILURE_CLASSIFICATION,
@@ -176,6 +190,9 @@ def _phase3_resource_envelope_binding(
             "cleanup_requires_empty_cgroup": True,
         },
     }
+    if cpu_affinity_policy is not None:
+        binding["systemd"]["cpu_affinity_policy"] = cpu_affinity_policy
+    return binding
 
 
 def _envelope(cpu, memory_high, memory_max, tasks_max):
@@ -303,6 +320,140 @@ def systemd_properties(envelope):
     }
 
 
+def _service_systemd_properties(envelope, cpu_affinity):
+    properties = systemd_properties(envelope)
+    if cpu_affinity:
+        properties["CPUAffinity"] = _format_cpu_affinity(cpu_affinity)
+    return properties
+
+
+def _resolve_cpu_affinity(binding, available_cpu_ids=None):
+    policy = binding["systemd"].get("cpu_affinity_policy")
+    if policy is None:
+        return {}
+    if policy != CPU_AFFINITY_POLICY:  # pragma: no cover - schema guards this
+        raise ResourceEnvelopeError("resource CPU affinity policy is invalid")
+    if available_cpu_ids is None:
+        try:
+            available_cpu_ids = os.sched_getaffinity(0)
+        except (AttributeError, OSError):
+            available_cpu_ids = range(os.cpu_count() or 0)
+    cpu_ids = sorted(available_cpu_ids)
+    if (
+        not cpu_ids
+        or any(
+            not isinstance(cpu_id, int)
+            or isinstance(cpu_id, bool)
+            or cpu_id < 0
+            for cpu_id in cpu_ids
+        )
+        or len(cpu_ids) != len(set(cpu_ids))
+    ):
+        raise ResourceEnvelopeUnavailable(
+            "host CPU affinity inventory is invalid"
+        )
+    workload_count = binding["envelopes"]["common_workload_slot"][
+        "cpu_quota"
+    ]
+    control_count = binding["envelopes"][
+        "agentteam_control_plane_allowance"
+    ]["cpu_quota"]
+    required = workload_count + control_count
+    if len(cpu_ids) < required:
+        raise ResourceEnvelopeUnavailable(
+            "host CPU affinity cannot provide isolated workload and control slots"
+        )
+    workload = cpu_ids[:workload_count]
+    return _validate_cpu_affinity_assignment(
+        binding,
+        {
+            "workload": workload,
+            "evaluator": list(workload),
+            "control_plane": cpu_ids[workload_count:required],
+        },
+    )
+
+
+def _validate_cpu_affinity_assignment(binding, assignment):
+    if binding["systemd"].get("cpu_affinity_policy") is None:
+        if assignment not in ({}, None):
+            raise ResourceEnvelopeError(
+                "historical resource contract cannot bind CPU affinity"
+            )
+        return {}
+    if not isinstance(assignment, dict) or set(assignment) != {
+        "workload",
+        "evaluator",
+        "control_plane",
+    }:
+        raise ResourceEnvelopeError("resource CPU affinity assignment is invalid")
+    workload_count = binding["envelopes"]["common_workload_slot"][
+        "cpu_quota"
+    ]
+    control_count = binding["envelopes"][
+        "agentteam_control_plane_allowance"
+    ]["cpu_quota"]
+    for lane, expected_count in (
+        ("workload", workload_count),
+        ("evaluator", workload_count),
+        ("control_plane", control_count),
+    ):
+        cpu_ids = assignment.get(lane)
+        if (
+            not isinstance(cpu_ids, list)
+            or len(cpu_ids) != expected_count
+            or len(cpu_ids) != len(set(cpu_ids))
+            or any(
+                not isinstance(cpu_id, int)
+                or isinstance(cpu_id, bool)
+                or cpu_id < 0
+                for cpu_id in cpu_ids
+            )
+        ):
+            raise ResourceEnvelopeError(
+                "resource CPU affinity assignment is invalid"
+            )
+    if (
+        assignment["evaluator"] != assignment["workload"]
+        or set(assignment["workload"]) & set(assignment["control_plane"])
+    ):
+        raise ResourceEnvelopeError("resource CPU affinity lanes are invalid")
+    return deepcopy(assignment)
+
+
+def _format_cpu_affinity(cpu_ids):
+    ranges = []
+    start = previous = None
+    for cpu_id in cpu_ids:
+        if start is None:
+            start = previous = cpu_id
+        elif cpu_id == previous + 1:
+            previous = cpu_id
+        else:
+            ranges.append(
+                str(start) if start == previous else f"{start}-{previous}"
+            )
+            start = previous = cpu_id
+    if start is not None:
+        ranges.append(str(start) if start == previous else f"{start}-{previous}")
+    return " ".join(ranges)
+
+
+def _parse_cpu_affinity(value):
+    cpu_ids = []
+    for token in value.replace(",", " ").split():
+        if "-" in token:
+            start, end = token.split("-", 1)
+            start = int(start)
+            end = int(end)
+            if end < start:
+                raise ValueError("CPU affinity range is reversed")
+            cpu_ids.extend(range(start, end + 1))
+        else:
+            cpu_ids.append(int(token))
+    return cpu_ids
+
+
 class SystemdResourceHierarchy:
     """Prepare and verify project/mode/control-plane user-systemd cgroups.
 
@@ -321,6 +472,7 @@ class SystemdResourceHierarchy:
         command_runner=None,
         cgroup_root="/sys/fs/cgroup",
         owner_reference=None,
+        available_cpu_ids=None,
     ):
         validate_resource_envelope_binding(binding)
         if not isinstance(run_id, str) or not _SAFE_ID.fullmatch(run_id):
@@ -345,6 +497,21 @@ class SystemdResourceHierarchy:
         self._identities = {}
         self._owner_reference = deepcopy(owner_reference)
         self._owns_parents = owner_reference is None
+        referenced_affinity = (
+            owner_reference.get("cpu_affinity")
+            if isinstance(owner_reference, dict)
+            else None
+        )
+        if referenced_affinity is not None:
+            self._cpu_affinity = _validate_cpu_affinity_assignment(
+                self.binding,
+                referenced_affinity,
+            )
+        else:
+            self._cpu_affinity = _resolve_cpu_affinity(
+                self.binding,
+                available_cpu_ids=available_cpu_ids,
+            )
 
     def prepare(self, *, check_host=True, host_capacity=None):
         try:
@@ -414,7 +581,11 @@ class SystemdResourceHierarchy:
         ]
         if envelope is None:
             return None
-        identity = self._verify_unit(self.control_scope, envelope)
+        identity = self._verify_unit(
+            self.control_scope,
+            envelope,
+            cpu_affinity=self._cpu_affinity.get("control_plane"),
+        )
         mode_group = self._identities["mode"]["ControlGroup"]
         if not identity["ControlGroup"].startswith(mode_group.rstrip("/") + "/"):
             raise ResourceEnvelopeUnavailable(
@@ -430,7 +601,11 @@ class SystemdResourceHierarchy:
         key = "evaluator_envelope" if evaluator else "workload_envelope"
         envelope = mode_envelopes(self.binding, self.mode)[key]
         arguments = [f"--slice={self.mode_slice}"]
-        for name, value in systemd_properties(envelope).items():
+        lane = "evaluator" if evaluator else "workload"
+        for name, value in _service_systemd_properties(
+            envelope,
+            self._cpu_affinity.get(lane),
+        ).items():
             arguments.append(f"--property={name}={value}")
         return arguments
 
@@ -445,14 +620,22 @@ class SystemdResourceHierarchy:
                 "single Codex mode has no control-plane allowance"
             )
         arguments = [f"--slice={self.mode_slice}"]
-        for name, value in systemd_properties(envelope).items():
+        for name, value in _service_systemd_properties(
+            envelope,
+            self._cpu_affinity.get("control_plane"),
+        ).items():
             arguments.append(f"--property={name}={value}")
         return arguments
 
     def verify_leaf(self, unit, *, evaluator=False):
         key = "evaluator_envelope" if evaluator else "workload_envelope"
         envelope = mode_envelopes(self.binding, self.mode)[key]
-        identity = self._verify_unit(unit, envelope)
+        lane = "evaluator" if evaluator else "workload"
+        identity = self._verify_unit(
+            unit,
+            envelope,
+            cpu_affinity=self._cpu_affinity.get(lane),
+        )
         if identity["ControlGroup"].rsplit("/", 1)[0] != self._identities[
             "mode"
         ]["ControlGroup"]:
@@ -501,6 +684,7 @@ class SystemdResourceHierarchy:
                 is not None
                 else None
             ),
+            "cpu_affinity": deepcopy(self._cpu_affinity),
             "units": deepcopy(self._identities),
             "owner": self._owns_parents,
         }
@@ -517,6 +701,7 @@ class SystemdResourceHierarchy:
             "mode": self.mode,
             "project_slice": self.project_slice,
             "mode_slice": self.mode_slice,
+            "cpu_affinity": deepcopy(self._cpu_affinity),
             "units": deepcopy(self._identities),
         }
 
@@ -573,6 +758,7 @@ class SystemdResourceHierarchy:
             or reference.get("mode") != self.mode
             or reference.get("project_slice") != self.project_slice
             or reference.get("mode_slice") != self.mode_slice
+            or reference.get("cpu_affinity", {}) != self._cpu_affinity
             or not isinstance(reference.get("units"), dict)
         ):
             raise ResourceEnvelopeError(
@@ -617,7 +803,10 @@ class SystemdResourceHierarchy:
         label = "project" if unit == self.project_slice else "mode"
         self._identities[label] = self._verify_unit(unit, envelope)
 
-    def _verify_unit(self, unit, envelope):
+    def _verify_unit(self, unit, envelope, *, cpu_affinity=None):
+        show_properties = (
+            _SERVICE_SHOW_PROPERTIES if cpu_affinity else _SHOW_PROPERTIES
+        )
         completed = self._checked(
             [
                 "systemctl",
@@ -626,12 +815,12 @@ class SystemdResourceHierarchy:
                 unit,
                 *(
                     f"--property={property_name}"
-                    for property_name in _SHOW_PROPERTIES
+                    for property_name in show_properties
                 ),
             ]
         )
         actual = _parse_show(completed.stdout)
-        missing = [name for name in _SHOW_PROPERTIES if not actual.get(name)]
+        missing = [name for name in show_properties if not actual.get(name)]
         if missing:
             raise ResourceEnvelopeUnavailable(
                 f"systemd resource readback missing for {unit}: {','.join(missing)}"
@@ -657,6 +846,16 @@ class SystemdResourceHierarchy:
                 )
             },
         }
+        if cpu_affinity:
+            expected["CPUAffinity"] = list(cpu_affinity)
+            try:
+                observed["CPUAffinity"] = _parse_cpu_affinity(
+                    actual["CPUAffinity"]
+                )
+            except (TypeError, ValueError) as exc:
+                raise ResourceEnvelopeUnavailable(
+                    f"systemd CPU affinity readback is invalid for {unit}"
+                ) from exc
         if observed != expected:
             raise ResourceEnvelopeUnavailable(
                 f"systemd resource readback mismatch for {unit}"

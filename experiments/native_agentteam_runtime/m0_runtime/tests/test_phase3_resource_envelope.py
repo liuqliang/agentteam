@@ -45,6 +45,7 @@ class _SystemdRunner:
         self.hierarchy = None
         self.commands = []
         self.mismatch_unit = None
+        self.mismatch_affinity_unit = None
 
     def __call__(self, command, **_kwargs):
         command = list(command)
@@ -84,6 +85,16 @@ class _SystemdRunner:
                 f"ControlGroup={control_group}",
             ]
         )
+        if unit == hierarchy.control_scope:
+            affinity = hierarchy._cpu_affinity.get("control_plane")
+        elif unit not in {hierarchy.project_slice, hierarchy.mode_slice}:
+            affinity = hierarchy._cpu_affinity.get("workload")
+        else:
+            affinity = None
+        if affinity:
+            if unit == self.mismatch_affinity_unit:
+                affinity = affinity[:-1]
+            stdout += "\nCPUAffinity=" + " ".join(map(str, affinity))
         return subprocess.CompletedProcess(command, 0, stdout, "")
 
 
@@ -410,7 +421,11 @@ class Phase3ResourceEnvelopeTests(unittest.TestCase):
     def test_versioned_contract_has_exact_approved_envelopes(self):
         binding = approved_phase3_resource_envelope_binding()
         self.assertIs(validate_resource_envelope_binding(binding), binding)
-        self.assertEqual(binding["schema_version"], "phase3_resource_envelope.v5")
+        self.assertEqual(binding["schema_version"], "phase3_resource_envelope.v6")
+        self.assertEqual(
+            binding["systemd"]["cpu_affinity_policy"],
+            "equal_workload_first_control_next_available_logical_cpus",
+        )
         self.assertEqual(
             binding["envelopes"],
             {
@@ -465,6 +480,13 @@ class Phase3ResourceEnvelopeTests(unittest.TestCase):
             validate_resource_envelope_binding(mutated)
 
         supported = supported_phase3_resource_envelope_bindings()
+        legacy_v5 = next(
+            item
+            for item in supported
+            if item["schema_version"] == "phase3_resource_envelope.v5"
+        )
+        self.assertIs(validate_resource_envelope_binding(legacy_v5), legacy_v5)
+        self.assertNotIn("cpu_affinity_policy", legacy_v5["systemd"])
         legacy_v4 = next(
             item
             for item in supported
@@ -540,6 +562,7 @@ class Phase3ResourceEnvelopeTests(unittest.TestCase):
                 mode="agentteam_full",
                 command_runner=runner,
                 cgroup_root=tmp,
+                available_cpu_ids=range(8),
             )
             runner.hierarchy = hierarchy
             identity = hierarchy.prepare(check_host=False)
@@ -558,6 +581,16 @@ class Phase3ResourceEnvelopeTests(unittest.TestCase):
             self.assertIn("--property=MemoryHigh=8589934592", arguments)
             self.assertIn("--property=MemoryMax=12884901888", arguments)
             self.assertIn("--property=MemorySwapMax=0", arguments)
+            self.assertIn("--property=CPUAffinity=0-3", arguments)
+            self.assertIn("--property=CPUAffinity=4-7", control_command)
+            self.assertEqual(
+                leaf["verified_limits"]["CPUAffinity"],
+                [0, 1, 2, 3],
+            )
+            self.assertEqual(
+                control["verified_limits"]["CPUAffinity"],
+                [4, 5, 6, 7],
+            )
             self.assertEqual(
                 identity["units"]["project"]["verified_limits"]["TasksMax"],
                 3072,
@@ -633,6 +666,7 @@ class Phase3ResourceEnvelopeTests(unittest.TestCase):
             run_id="PILOT-OWNER",
             mode="agentteam_full",
             command_runner=runner,
+            available_cpu_ids=range(8),
         )
         runner.hierarchy = owner
         owner.prepare(check_host=False)
@@ -644,6 +678,7 @@ class Phase3ResourceEnvelopeTests(unittest.TestCase):
             mode="agentteam_full",
             command_runner=runner,
             owner_reference=reference,
+            available_cpu_ids=range(4, 8),
         )
         runner.hierarchy = borrower
         borrower.prepare(check_host=False)
@@ -653,6 +688,29 @@ class Phase3ResourceEnvelopeTests(unittest.TestCase):
         self.assertFalse(
             any("stop" in command for command in runner.commands)
         )
+        self.assertEqual(
+            borrower.identity()["cpu_affinity"],
+            {
+                "workload": [0, 1, 2, 3],
+                "evaluator": [0, 1, 2, 3],
+                "control_plane": [4, 5, 6, 7],
+            },
+        )
+
+    def test_service_cpu_affinity_readback_mismatch_fails_closed(self):
+        runner = _SystemdRunner()
+        hierarchy = SystemdResourceHierarchy(
+            approved_phase3_resource_envelope_binding(),
+            run_id="PILOT-AFFINITY-DRIFT",
+            mode="single_codex",
+            command_runner=runner,
+            available_cpu_ids=range(8),
+        )
+        runner.hierarchy = hierarchy
+        hierarchy.prepare(check_host=False)
+        runner.mismatch_affinity_unit = "workload.service"
+        with self.assertRaisesRegex(ResourceEnvelopeUnavailable, "mismatch"):
+            hierarchy.verify_leaf("workload.service")
 
     def test_borrower_rejects_owner_identity_drift(self):
         binding = approved_phase3_resource_envelope_binding()

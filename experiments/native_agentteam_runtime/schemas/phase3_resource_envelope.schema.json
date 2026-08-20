@@ -18,7 +18,8 @@
         "phase3_resource_envelope.v2",
         "phase3_resource_envelope.v3",
         "phase3_resource_envelope.v4",
-        "phase3_resource_envelope.v5"
+        "phase3_resource_envelope.v5",
+        "phase3_resource_envelope.v6"
       ]
     },
     "fairness_policy": {
@@ -76,7 +77,10 @@
         "cgroup_version": {"const": 2},
         "kill_mode": {"const": "control-group"},
         "readback_required": {"const": true},
-        "cleanup_requires_empty_cgroup": {"const": true}
+        "cleanup_requires_empty_cgroup": {"const": true},
+        "cpu_affinity_policy": {
+          "const": "equal_workload_first_control_next_available_logical_cpus"
+        }
       }
     }
   },

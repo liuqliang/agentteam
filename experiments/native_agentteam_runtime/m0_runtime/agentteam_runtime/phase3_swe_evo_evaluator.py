@@ -381,9 +381,14 @@ class Phase3SweEvoEvaluator:
         bound = BoundTestSpec(**asdict(test_spec))
         bound._frozen_image_key = image["reference"] + "@" + image["manifest_digest"]
         raw_client = modules["docker"].DockerClient(base_url=self.docker_socket)
+        limits = self.resource_limits_by_mode[entry["mode"]]
         client = _ResourceBoundDockerClient(
             raw_client,
-            self.resource_limits_by_mode[entry["mode"]],
+            limits,
+            cpu_affinity=_evaluator_cpu_affinity(
+                self.resource_envelope_binding,
+                limits,
+            ),
         )
         prediction = {
             "instance_id": instance_id,
@@ -678,20 +683,25 @@ def _aggregate_upstream_report(report_bytes, instance_id):
 
 
 class _ResourceBoundDockerClient:
-    def __init__(self, client, limits):
+    def __init__(self, client, limits, *, cpu_affinity=None):
         self._client = client
         self.images = client.images
         self.api = client.api
-        self.containers = _ResourceBoundContainers(client.containers, limits)
+        self.containers = _ResourceBoundContainers(
+            client.containers,
+            limits,
+            cpu_affinity=cpu_affinity,
+        )
 
     def close(self):
         self._client.close()
 
 
 class _ResourceBoundContainers:
-    def __init__(self, containers, limits):
+    def __init__(self, containers, limits, *, cpu_affinity=None):
         self._containers = containers
         self._limits = copy.deepcopy(limits)
+        self._cpu_affinity = copy.deepcopy(cpu_affinity)
 
     def create(self, *args, **kwargs):
         expected = {
@@ -702,6 +712,10 @@ class _ResourceBoundContainers:
             "memswap_limit": self._limits["memory_max_bytes"],
             "pids_limit": self._limits["tasks_max"],
         }
+        if self._cpu_affinity is not None:
+            expected["cpuset_cpus"] = ",".join(
+                str(cpu_id) for cpu_id in self._cpu_affinity
+            )
         overlap = set(expected).intersection(kwargs)
         if overlap:
             raise Phase3SweEvoEvaluatorError("upstream evaluator supplied resource limits")
@@ -716,6 +730,8 @@ class _ResourceBoundContainers:
             "memswap_limit": host.get("MemorySwap"),
             "pids_limit": host.get("PidsLimit"),
         }
+        if self._cpu_affinity is not None:
+            observed["cpuset_cpus"] = host.get("CpusetCpus")
         if observed != expected:
             try:
                 container.remove(force=True)
@@ -724,6 +740,30 @@ class _ResourceBoundContainers:
                     "evaluator container resource readback differs from authority"
                 )
         return container
+
+
+def _evaluator_cpu_affinity(binding, limits):
+    if binding["systemd"].get("cpu_affinity_policy") is None:
+        return None
+    try:
+        cpu_ids = sorted(os.sched_getaffinity(0))
+    except (AttributeError, OSError) as exc:
+        raise Phase3SweEvoEvaluatorError(
+            "evaluator CPU affinity cannot be observed"
+        ) from exc
+    if (
+        len(cpu_ids) != limits["cpu_quota"]
+        or any(
+            not isinstance(cpu_id, int)
+            or isinstance(cpu_id, bool)
+            or cpu_id < 0
+            for cpu_id in cpu_ids
+        )
+    ):
+        raise Phase3SweEvoEvaluatorError(
+            "evaluator CPU affinity differs from resource authority"
+        )
+    return cpu_ids
 
 
 def _resource_binding_from_limits(limits_by_mode):
