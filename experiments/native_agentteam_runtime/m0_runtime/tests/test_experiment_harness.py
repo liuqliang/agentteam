@@ -7155,6 +7155,7 @@ class ExperimentModeAdapterTests(unittest.TestCase):
                     evaluator_path,
                     {"evaluator_started": True},
                 )
+                self.assertFalse(reference["resource_limit_exhausted"])
                 index = json.loads(
                     (run_dir / reference["resource_evidence_relative_path"])
                     .read_text(encoding="utf-8")
@@ -7176,6 +7177,59 @@ class ExperimentModeAdapterTests(unittest.TestCase):
                         evaluator_path,
                         {"evaluator_started": True},
                     )
+
+    def test_resource_evidence_index_reports_exhausted_workload(self):
+        binding = approved_phase3_resource_envelope_binding()
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp).resolve()
+            invocation_root = run_dir / "authority" / "lifecycle"
+            resource_path = (
+                invocation_root
+                / "model_invocations"
+                / "INV-RESOURCE-EXHAUSTED"
+                / "resource.json"
+            )
+            resource_path.parent.mkdir(parents=True)
+            publish_immutable_json(
+                resource_path,
+                build_resource_evidence(
+                    binding=binding,
+                    scope="workload",
+                    identity={"control_group": "/project/mode/workload"},
+                    counters={"pids": {"events": {"max": 1}}},
+                ),
+            )
+            request = Mock(
+                resource_envelope_binding=binding,
+                authority_root=str(run_dir / "authority"),
+                run_dir=str(run_dir),
+                run_manifest={
+                    "experiment_run_id": "RUN-RESOURCE-EXHAUSTED",
+                    "mode": "single_codex",
+                },
+            )
+            manifest = {
+                "invocation_sets": [
+                    {
+                        "lifecycle_authority_root": str(invocation_root),
+                        "invocation_ids": ["INV-RESOURCE-EXHAUSTED"],
+                    }
+                ]
+            }
+            with patch(
+                "agentteam_runtime.experiment_modes."
+                "load_model_invocation_set_reference",
+                return_value=manifest,
+            ):
+                reference = _publish_resource_evidence_index(
+                    request,
+                    {"adapter_output": {}},
+                    {"sha256": "a" * 64},
+                    run_dir / "artifacts" / "common-evaluation.json",
+                    {"evaluator_started": False},
+                )
+
+            self.assertTrue(reference["resource_limit_exhausted"])
 
     def test_resource_index_omits_evaluator_when_evaluation_was_blocked(self):
         binding = approved_phase3_resource_envelope_binding()
@@ -11811,6 +11865,11 @@ class ExperimentSandboxTests(unittest.TestCase):
             environment_descriptor["environment"] = {
                 **certified["environment"],
                 "CODEX_HOME": "/run/agentteam-credentials/codex",
+                "MKL_NUM_THREADS": "1",
+                "NUMEXPR_NUM_THREADS": "1",
+                "OMP_NUM_THREADS": "1",
+                "OMP_THREAD_LIMIT": "1",
+                "OPENBLAS_NUM_THREADS": "1",
                 "PYTHONDONTWRITEBYTECODE": "1",
                 "SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt",
             }
@@ -11842,6 +11901,14 @@ class ExperimentSandboxTests(unittest.TestCase):
                 evaluation.environment["SSL_CERT_FILE"],
                 "/etc/ssl/certs/ca-certificates.crt",
             )
+            for name in (
+                "MKL_NUM_THREADS",
+                "NUMEXPR_NUM_THREADS",
+                "OMP_NUM_THREADS",
+                "OMP_THREAD_LIMIT",
+                "OPENBLAS_NUM_THREADS",
+            ):
+                self.assertEqual(evaluation.environment[name], "1")
             self.assertEqual(evaluation.environment["HOME"], "/tmp/agentteam-home")
             self.assertNotIn("CODEX_HOME", evaluation.environment)
 

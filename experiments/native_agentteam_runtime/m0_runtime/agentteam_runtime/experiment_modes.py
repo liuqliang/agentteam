@@ -2723,15 +2723,28 @@ def _build_common_result_bundle(
             "provider_sandbox_reference_sha256"
         ],
     }
+    resource_limit_exhausted = False
     if resource_evidence_reference is not None:
-        result_evidence.update(resource_evidence_reference)
+        resource_reference = copy.deepcopy(resource_evidence_reference)
+        resource_limit_exhausted = resource_reference.pop(
+            "resource_limit_exhausted",
+            False,
+        )
+        result_evidence.update(resource_reference)
+    if resource_limit_exhausted:
+        regressions.append("resource_limit_exhausted")
+    terminal_status = (
+        "infrastructure_failed"
+        if resource_limit_exhausted
+        else mode_result["terminal_status"]
+    )
     return build_experiment_result_bundle(
         protocol=request.protocol,
         run_manifest=request.run_manifest,
         runtime_release_identity=runtime_release_identity,
         started_at=evaluation["started_at"],
         finished_at=evaluation["finished_at"],
-        terminal_status=mode_result["terminal_status"],
+        terminal_status=terminal_status,
         acceptance_result={
             "status": evaluation["evaluation_status"],
             "evaluation_sha256": evaluation["evaluation_sha256"],
@@ -2807,8 +2820,10 @@ def _publish_resource_evidence_index(
         request.authority_root,
     )
     records = []
+    resource_limit_exhausted = False
 
     def register(path, *, scope, evidence_id):
+        nonlocal resource_limit_exhausted
         try:
             path = Path(path).resolve(strict=True)
         except OSError as exc:
@@ -2830,6 +2845,14 @@ def _publish_resource_evidence_index(
             raise ExperimentModeError(
                 f"resource evidence is invalid: {evidence_id}"
             )
+        outcome = value.get("outcome")
+        if (
+            isinstance(outcome, dict)
+            and outcome.get("classification")
+            == "resource_limit_exhausted"
+            and outcome.get("resource_exhausted") is True
+        ):
+            resource_limit_exhausted = True
         records.append(
             {
                 "evidence_id": evidence_id,
@@ -2891,6 +2914,7 @@ def _publish_resource_evidence_index(
     return {
         "resource_evidence_relative_path": str(index_path.relative_to(run_dir)),
         "resource_evidence_sha256": published["sha256"],
+        "resource_limit_exhausted": resource_limit_exhausted,
     }
 
 

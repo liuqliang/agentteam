@@ -159,6 +159,7 @@ class Phase3PilotRunnerTests(unittest.TestCase):
             "MKL_NUM_THREADS",
             "NUMEXPR_NUM_THREADS",
             "OMP_NUM_THREADS",
+            "OMP_THREAD_LIMIT",
             "OPENBLAS_NUM_THREADS",
         ):
             self.assertEqual(configuration["environment"][name], "1")
@@ -1235,6 +1236,42 @@ index b859599..f06e5bb 100644
         self.assertEqual(result["usage"]["total_tokens"], 993892)
         self.assertEqual(result["usage"]["coverage_percent"], 100)
         self.assertEqual(result["wall_time_seconds"], 2100.0)
+
+    def test_resource_exhaustion_projection_stops_as_infrastructure(self):
+        executor = object.__new__(Phase3ProductionExecutor)
+        bundle = {
+            "terminal_status": "infrastructure_failed",
+            "regressions": ["resource_limit_exhausted"],
+            "usage_totals": {
+                "input_tokens": 100,
+                "cached_input_tokens": 80,
+                "output_tokens": 10,
+                "reasoning_tokens": 3,
+                "total_tokens": 110,
+            },
+            "usage_coverage": {
+                "covered_invocations": 1,
+                "total_invocations": 1,
+                "status": "complete",
+            },
+            "budget_result": {"elapsed_wall_time_seconds": 12.0},
+        }
+        with patch(
+            "agentteam_runtime.phase3_pilot_runner.load_experiment_result_bundle",
+            return_value={"bundle": bundle},
+        ):
+            result = executor._terminal_result(
+                {"entry_id": "fixture--r0--single_codex"},
+                "/tmp/not-read",
+                None,
+            )
+
+        self.assertEqual(result["terminal_status"], "infrastructure_failed")
+        self.assertEqual(result["failure_class"], "resource_limit_exhausted")
+        self.assertEqual(
+            result["official_score"]["reason"],
+            "resource_limit_exhausted",
+        )
 
     def test_patch_conflict_projection_is_invalid_not_infrastructure(self):
         executor = object.__new__(Phase3ProductionExecutor)

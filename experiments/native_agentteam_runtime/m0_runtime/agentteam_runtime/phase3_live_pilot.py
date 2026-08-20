@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .experiment_contract import canonical_json_sha256, publish_immutable_json
+from .experiment_sandbox import BOUNDED_PARALLELISM_ENVIRONMENT
 from .phase3_pilot import LIVE_AUTHORIZATION_SCHEMA_VERSION
 from .phase3_pilot_preparation import (
     APPROVED_PHASE3_ABORT_CONDITIONS,
@@ -464,11 +465,8 @@ def _live_sandbox_configuration(pilot_root, public_environment=None):
         if source.is_file() and not source.is_symlink():
             credentials.append({"source": str(source), "target": target})
     environment = {
+        **BOUNDED_PARALLELISM_ENVIRONMENT,
         "CODEX_HOME": "/run/agentteam-credentials/codex",
-        "MKL_NUM_THREADS": "1",
-        "NUMEXPR_NUM_THREADS": "1",
-        "OMP_NUM_THREADS": "1",
-        "OPENBLAS_NUM_THREADS": "1",
         "PATH": "/opt/agentteam/bin:/usr/bin:/bin",
         "PYTHONDONTWRITEBYTECODE": "1",
     }

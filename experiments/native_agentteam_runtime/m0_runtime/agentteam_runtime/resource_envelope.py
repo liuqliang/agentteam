@@ -24,7 +24,8 @@ from pathlib import Path
 from jsonschema import Draft202012Validator, FormatChecker
 
 
-RESOURCE_ENVELOPE_SCHEMA_VERSION = "phase3_resource_envelope.v2"
+LEGACY_RESOURCE_ENVELOPE_SCHEMA_VERSION = "phase3_resource_envelope.v2"
+RESOURCE_ENVELOPE_SCHEMA_VERSION = "phase3_resource_envelope.v3"
 RESOURCE_EVIDENCE_SCHEMA_VERSION = "phase3_resource_evidence.v1"
 RESOURCE_PREFLIGHT_SCHEMA_VERSION = "phase3_resource_preflight.v1"
 RESOURCE_FAILURE_CLASSIFICATION = "resource_limit_exhausted"
@@ -64,18 +65,62 @@ class ResourceEnvelopeUnavailable(ResourceEnvelopeError):
 def approved_phase3_resource_envelope_binding():
     """Return the frozen provider-free Phase 3B resource contract."""
 
+    return _phase3_resource_envelope_binding(
+        schema_version=RESOURCE_ENVELOPE_SCHEMA_VERSION,
+        workload_tasks_max=768,
+        agentteam_mode_tasks_max=1152,
+        project_tasks_max=1536,
+    )
+
+
+def supported_phase3_resource_envelope_bindings():
+    """Return current and immutable historical Phase 3 contracts."""
+
+    return (
+        approved_phase3_resource_envelope_binding(),
+        _phase3_resource_envelope_binding(
+            schema_version=LEGACY_RESOURCE_ENVELOPE_SCHEMA_VERSION,
+            workload_tasks_max=384,
+            agentteam_mode_tasks_max=768,
+            project_tasks_max=1024,
+        ),
+    )
+
+
+def resource_envelope_binding_for_sha256(digest):
+    for binding in supported_phase3_resource_envelope_bindings():
+        if canonical_resource_envelope_sha256(binding) == digest:
+            return binding
+    raise ResourceEnvelopeError("resource envelope digest is unsupported")
+
+
+def _phase3_resource_envelope_binding(
+    *,
+    schema_version,
+    workload_tasks_max,
+    agentteam_mode_tasks_max,
+    project_tasks_max,
+):
     return {
-        "schema_version": RESOURCE_ENVELOPE_SCHEMA_VERSION,
+        "schema_version": schema_version,
         "fairness_policy": RESOURCE_FAIRNESS_POLICY,
         "failure_classification": RESOURCE_FAILURE_CLASSIFICATION,
         "envelopes": {
-            "common_workload_slot": _envelope(4, 8 * GIB, 12 * GIB, 384),
-            "single_codex_mode": _envelope(4, 8 * GIB, 12 * GIB, 384),
+            "common_workload_slot": _envelope(
+                4, 8 * GIB, 12 * GIB, workload_tasks_max
+            ),
+            "single_codex_mode": _envelope(
+                4, 8 * GIB, 12 * GIB, workload_tasks_max
+            ),
             "agentteam_control_plane_allowance": _envelope(
                 4, 8 * GIB, 12 * GIB, 384
             ),
-            "agentteam_mode": _envelope(8, 16 * GIB, 24 * GIB, 768),
-            "pilot_project": _envelope(16, 32 * GIB, 48 * GIB, 1024),
+            "agentteam_mode": _envelope(
+                8, 16 * GIB, 24 * GIB, agentteam_mode_tasks_max
+            ),
+            "pilot_project": _envelope(
+                16, 32 * GIB, 48 * GIB, project_tasks_max
+            ),
         },
         "hierarchy": {
             "project_envelope": "pilot_project",
@@ -151,9 +196,9 @@ def validate_resource_envelope_binding(binding):
         raise ResourceEnvelopeError(
             f"resource envelope schema violation{prefix}: {errors[0].message}"
         )
-    if binding != approved_phase3_resource_envelope_binding():
+    if binding not in supported_phase3_resource_envelope_bindings():
         raise ResourceEnvelopeError(
-            "resource envelope binding differs from the approved Phase 3 contract"
+            "resource envelope binding differs from supported Phase 3 contracts"
         )
     return binding
 
@@ -1004,10 +1049,10 @@ def validate_phase3_resource_preflight_receipt(receipt):
     if (
         not isinstance(value["pilot_id"], str)
         or not _SAFE_ID.fullmatch(value["pilot_id"])
-        or value["binding_sha256"]
-        != canonical_resource_envelope_sha256(
-            approved_phase3_resource_envelope_binding()
-        )
+        or value["binding_sha256"] not in {
+            canonical_resource_envelope_sha256(binding)
+            for binding in supported_phase3_resource_envelope_bindings()
+        }
     ):
         raise ResourceEnvelopeError("resource preflight authority is invalid")
     expected_probes = [

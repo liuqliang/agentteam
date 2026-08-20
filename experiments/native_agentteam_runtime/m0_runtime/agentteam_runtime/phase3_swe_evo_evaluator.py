@@ -69,10 +69,16 @@ class Phase3SweEvoEvaluator:
             raise Phase3SweEvoEvaluatorError("evaluator root cannot be a symlink")
         self.docker_socket = docker_socket
         self.timeout_seconds = timeout_seconds
-        from .resource_envelope import mode_envelopes
+        from .resource_envelope import (
+            mode_envelopes,
+            validate_resource_envelope_binding,
+        )
 
+        self.resource_envelope_binding = copy.deepcopy(
+            validate_resource_envelope_binding(resource_envelope_binding)
+        )
         self.resource_limits_by_mode = {
-            mode: mode_envelopes(resource_envelope_binding, mode)[
+            mode: mode_envelopes(self.resource_envelope_binding, mode)[
                 "evaluator_envelope"
             ]
             for mode in ("single_codex", "agentteam_direct", "agentteam_full")
@@ -207,10 +213,9 @@ class Phase3SweEvoEvaluator:
                 for instance_id, source in self.repository_sources.items()
             },
             "evaluator_root": str(self.evaluator_root),
-            "resource_envelope_binding": {
-                "schema_version": "phase3_resource_envelope.v2",
-                **_resource_binding_from_limits(self.resource_limits_by_mode),
-            },
+            "resource_envelope_binding": copy.deepcopy(
+                self.resource_envelope_binding
+            ),
             "docker_socket": self.docker_socket,
             "timeout_seconds": self.timeout_seconds,
         }
@@ -724,22 +729,22 @@ class _ResourceBoundContainers:
 def _resource_binding_from_limits(limits_by_mode):
     """Recover the approved binding without serializing mutable internals."""
 
-    from .resource_envelope import approved_phase3_resource_envelope_binding
+    from .resource_envelope import supported_phase3_resource_envelope_bindings
 
-    binding = approved_phase3_resource_envelope_binding()
-    expected = {
-        mode: binding["envelopes"][
-            binding["hierarchy"]["modes"][mode]["evaluator_envelope"]
-        ]
-        for mode in limits_by_mode
-    }
-    if expected != limits_by_mode:
-        raise Phase3SweEvoEvaluatorError(
-            "evaluator resource limits differ from approved authority"
-        )
-    body = copy.deepcopy(binding)
-    body.pop("schema_version")
-    return body
+    for binding in supported_phase3_resource_envelope_bindings():
+        expected = {
+            mode: binding["envelopes"][
+                binding["hierarchy"]["modes"][mode]["evaluator_envelope"]
+            ]
+            for mode in limits_by_mode
+        }
+        if expected == limits_by_mode:
+            body = copy.deepcopy(binding)
+            body.pop("schema_version")
+            return body
+    raise Phase3SweEvoEvaluatorError(
+        "evaluator resource limits differ from supported authority"
+    )
 
 
 def _write_private_json(path, value):

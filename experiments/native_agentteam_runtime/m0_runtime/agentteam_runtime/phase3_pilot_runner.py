@@ -67,6 +67,7 @@ _RETRYABLE_FAILURES = {
 _INFRASTRUCTURE_FAILURES = {
     "provider_infrastructure_error",
     "evaluator_failure",
+    "resource_limit_exhausted",
 }
 _EVALUATOR_REJECTIONS = {
     "candidate_patch_invalid",
@@ -718,6 +719,10 @@ class Phase3ProductionExecutor:
         sealed = load_experiment_result_bundle(run_dir)["bundle"]
         usage = sealed["usage_totals"]
         infrastructure_failed = sealed["terminal_status"] == "infrastructure_failed"
+        resource_limit_exhausted = (
+            infrastructure_failed
+            and "resource_limit_exhausted" in sealed.get("regressions", [])
+        )
         evaluator_failure_wall = 0.0
         rejection_class = None
         if evaluator_failed:
@@ -774,7 +779,9 @@ class Phase3ProductionExecutor:
                 )
             evaluator_failure_wall = float(rejection_wall)
         failure_class = (
-            "provider_infrastructure_error"
+            "resource_limit_exhausted"
+            if resource_limit_exhausted
+            else "provider_infrastructure_error"
             if infrastructure_failed
             else rejection_class
             if evaluator_rejected

@@ -43,6 +43,8 @@ from .resource_envelope import (
     ResourceEnvelopeError,
     approved_phase3_resource_envelope_binding,
     canonical_resource_envelope_sha256,
+    resource_envelope_binding_for_sha256,
+    validate_resource_envelope_binding,
     validate_phase3_resource_preflight_receipt,
 )
 
@@ -1337,6 +1339,14 @@ def build_phase3_execution_authority(
     )
 
 
+def _invalid_resource_envelope(value):
+    try:
+        validate_resource_envelope_binding(value)
+    except ResourceEnvelopeError:
+        return True
+    return False
+
+
 def validate_phase3_execution_authority(authority, *, candidates=None):
     value = _json_object_snapshot(authority)
     expected = {
@@ -1390,8 +1400,7 @@ def validate_phase3_execution_authority(authority, *, candidates=None):
         or not isinstance(policies, dict)
         or set(policies) != set(EXECUTION_POLICY_NAMES)
         or any(not isinstance(policies[name], dict) for name in policies)
-        or value["resource_envelope"]
-        != approved_phase3_resource_envelope_binding()
+        or _invalid_resource_envelope(value["resource_envelope"])
         or not isinstance(bindings, dict)
         or set(bindings)
         != {
@@ -3044,12 +3053,11 @@ def validate_phase3_provider_free_preflight_receipt(
                 "preflight receipt does not bind instance materialization"
             )
     if value["schema_version"] == PILOT_PREFLIGHT_V2_SCHEMA_VERSION:
-        expected_binding_sha256 = canonical_resource_envelope_sha256(
-            approved_phase3_resource_envelope_binding()
-        )
-        if value["bindings"]["resource_envelope_sha256"] != (
-            expected_binding_sha256
-        ):
+        try:
+            resource_envelope_binding_for_sha256(
+                value["bindings"]["resource_envelope_sha256"]
+            )
+        except ResourceEnvelopeError:
             raise Phase3PreparationError(
                 "preflight receipt resource envelope binding changed"
             )
