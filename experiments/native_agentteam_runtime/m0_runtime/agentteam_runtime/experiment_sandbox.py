@@ -2117,6 +2117,42 @@ def scan_canary_leakage(
     }
 
 
+def _evaluation_resource_abort_near_pid_limit(
+    execution,
+    resource_evidence,
+    resource_envelope_binding,
+):
+    """Recognize runtime aborts caused by exhausted PID headroom."""
+
+    if (
+        not isinstance(execution, dict)
+        or execution.get("returncode") == 0
+        or execution.get("timed_out") is True
+        or "Fatal Python error: Aborted"
+        not in str(execution.get("stderr") or "")
+        or not isinstance(resource_evidence, dict)
+        or not isinstance(resource_envelope_binding, dict)
+    ):
+        return False
+    pids = (resource_evidence.get("counters") or {}).get("pids") or {}
+    peak = pids.get("peak")
+    try:
+        tasks_max = resource_envelope_binding["envelopes"][
+            "common_workload_slot"
+        ]["tasks_max"]
+    except (KeyError, TypeError):
+        return False
+    if (
+        not isinstance(peak, int)
+        or isinstance(peak, bool)
+        or not isinstance(tasks_max, int)
+        or isinstance(tasks_max, bool)
+        or tasks_max <= 0
+    ):
+        return False
+    return peak * 100 >= tasks_max * 95
+
+
 def run_trusted_argv_evaluator(
     *,
     authority_root,
@@ -2577,6 +2613,10 @@ def run_trusted_argv_evaluator(
                     "resource_exhausted"
                 )
                 is True
+            ) or _evaluation_resource_abort_near_pid_limit(
+                execution,
+                resource_evidence,
+                resource_envelope_binding,
             )
             base["failure_reason"] = (
                 "resource_limit_exhausted"

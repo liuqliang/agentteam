@@ -410,7 +410,7 @@ class Phase3ResourceEnvelopeTests(unittest.TestCase):
     def test_versioned_contract_has_exact_approved_envelopes(self):
         binding = approved_phase3_resource_envelope_binding()
         self.assertIs(validate_resource_envelope_binding(binding), binding)
-        self.assertEqual(binding["schema_version"], "phase3_resource_envelope.v4")
+        self.assertEqual(binding["schema_version"], "phase3_resource_envelope.v5")
         self.assertEqual(
             binding["envelopes"],
             {
@@ -418,35 +418,35 @@ class Phase3ResourceEnvelopeTests(unittest.TestCase):
                     "cpu_quota": 4,
                     "memory_high_bytes": 8 * GIB,
                     "memory_max_bytes": 12 * GIB,
-                    "tasks_max": 1024,
+                    "tasks_max": 1536,
                     "memory_swap_max_bytes": 0,
                 },
                 "single_codex_mode": {
                     "cpu_quota": 4,
                     "memory_high_bytes": 8 * GIB,
                     "memory_max_bytes": 12 * GIB,
-                    "tasks_max": 1024,
+                    "tasks_max": 1536,
                     "memory_swap_max_bytes": 0,
                 },
                 "agentteam_control_plane_allowance": {
                     "cpu_quota": 4,
                     "memory_high_bytes": 8 * GIB,
                     "memory_max_bytes": 12 * GIB,
-                    "tasks_max": 384,
+                    "tasks_max": 768,
                     "memory_swap_max_bytes": 0,
                 },
                 "agentteam_mode": {
                     "cpu_quota": 8,
                     "memory_high_bytes": 16 * GIB,
                     "memory_max_bytes": 24 * GIB,
-                    "tasks_max": 1536,
+                    "tasks_max": 2304,
                     "memory_swap_max_bytes": 0,
                 },
                 "pilot_project": {
                     "cpu_quota": 16,
                     "memory_high_bytes": 32 * GIB,
                     "memory_max_bytes": 48 * GIB,
-                    "tasks_max": 2048,
+                    "tasks_max": 3072,
                     "memory_swap_max_bytes": 0,
                 },
             },
@@ -465,6 +465,12 @@ class Phase3ResourceEnvelopeTests(unittest.TestCase):
             validate_resource_envelope_binding(mutated)
 
         supported = supported_phase3_resource_envelope_bindings()
+        legacy_v4 = next(
+            item
+            for item in supported
+            if item["schema_version"] == "phase3_resource_envelope.v4"
+        )
+        self.assertIs(validate_resource_envelope_binding(legacy_v4), legacy_v4)
         legacy_v3 = next(
             item
             for item in supported
@@ -554,7 +560,7 @@ class Phase3ResourceEnvelopeTests(unittest.TestCase):
             self.assertIn("--property=MemorySwapMax=0", arguments)
             self.assertEqual(
                 identity["units"]["project"]["verified_limits"]["TasksMax"],
-                2048,
+                3072,
             )
             for control_group in (
                 "project",
@@ -574,7 +580,7 @@ class Phase3ResourceEnvelopeTests(unittest.TestCase):
                 {"drained"},
             )
             self.assertIn("--wait", control_command)
-            self.assertIn("--property=TasksMax=384", control_command)
+            self.assertIn("--property=TasksMax=768", control_command)
             self.assertNotIn("--pid=1234", control_command)
 
     def test_readback_mismatch_fails_before_leaf_admission(self):

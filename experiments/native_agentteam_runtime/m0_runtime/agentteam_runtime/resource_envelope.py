@@ -26,7 +26,8 @@ from jsonschema import Draft202012Validator, FormatChecker
 
 LEGACY_RESOURCE_ENVELOPE_SCHEMA_VERSION = "phase3_resource_envelope.v2"
 LEGACY_RESOURCE_ENVELOPE_V3_SCHEMA_VERSION = "phase3_resource_envelope.v3"
-RESOURCE_ENVELOPE_SCHEMA_VERSION = "phase3_resource_envelope.v4"
+LEGACY_RESOURCE_ENVELOPE_V4_SCHEMA_VERSION = "phase3_resource_envelope.v4"
+RESOURCE_ENVELOPE_SCHEMA_VERSION = "phase3_resource_envelope.v5"
 RESOURCE_EVIDENCE_SCHEMA_VERSION = "phase3_resource_evidence.v1"
 RESOURCE_PREFLIGHT_SCHEMA_VERSION = "phase3_resource_preflight.v1"
 RESOURCE_FAILURE_CLASSIFICATION = "resource_limit_exhausted"
@@ -68,9 +69,10 @@ def approved_phase3_resource_envelope_binding():
 
     return _phase3_resource_envelope_binding(
         schema_version=RESOURCE_ENVELOPE_SCHEMA_VERSION,
-        workload_tasks_max=1024,
-        agentteam_mode_tasks_max=1536,
-        project_tasks_max=2048,
+        workload_tasks_max=1536,
+        control_plane_tasks_max=768,
+        agentteam_mode_tasks_max=2304,
+        project_tasks_max=3072,
     )
 
 
@@ -80,14 +82,23 @@ def supported_phase3_resource_envelope_bindings():
     return (
         approved_phase3_resource_envelope_binding(),
         _phase3_resource_envelope_binding(
+            schema_version=LEGACY_RESOURCE_ENVELOPE_V4_SCHEMA_VERSION,
+            workload_tasks_max=1024,
+            control_plane_tasks_max=384,
+            agentteam_mode_tasks_max=1536,
+            project_tasks_max=2048,
+        ),
+        _phase3_resource_envelope_binding(
             schema_version=LEGACY_RESOURCE_ENVELOPE_V3_SCHEMA_VERSION,
             workload_tasks_max=768,
+            control_plane_tasks_max=384,
             agentteam_mode_tasks_max=1152,
             project_tasks_max=1536,
         ),
         _phase3_resource_envelope_binding(
             schema_version=LEGACY_RESOURCE_ENVELOPE_SCHEMA_VERSION,
             workload_tasks_max=384,
+            control_plane_tasks_max=384,
             agentteam_mode_tasks_max=768,
             project_tasks_max=1024,
         ),
@@ -105,6 +116,7 @@ def _phase3_resource_envelope_binding(
     *,
     schema_version,
     workload_tasks_max,
+    control_plane_tasks_max,
     agentteam_mode_tasks_max,
     project_tasks_max,
 ):
@@ -120,7 +132,7 @@ def _phase3_resource_envelope_binding(
                 4, 8 * GIB, 12 * GIB, workload_tasks_max
             ),
             "agentteam_control_plane_allowance": _envelope(
-                4, 8 * GIB, 12 * GIB, 384
+                4, 8 * GIB, 12 * GIB, control_plane_tasks_max
             ),
             "agentteam_mode": _envelope(
                 8, 16 * GIB, 24 * GIB, agentteam_mode_tasks_max

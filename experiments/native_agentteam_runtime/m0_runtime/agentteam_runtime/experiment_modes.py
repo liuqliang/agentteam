@@ -2908,6 +2908,8 @@ def _publish_resource_evidence_index(
             scope="evaluator",
             evidence_id="visible-acceptance-evaluator",
         )
+    if evaluation.get("failure_reason") == "resource_limit_exhausted":
+        resource_limit_exhausted = True
     if request.run_manifest["mode"] != "single_codex":
         adapter_output = mode_result.get("adapter_output")
         control = (

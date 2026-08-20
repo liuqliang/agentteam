@@ -17,7 +17,8 @@
       "enum": [
         "phase3_resource_envelope.v2",
         "phase3_resource_envelope.v3",
-        "phase3_resource_envelope.v4"
+        "phase3_resource_envelope.v4",
+        "phase3_resource_envelope.v5"
       ]
     },
     "fairness_policy": {

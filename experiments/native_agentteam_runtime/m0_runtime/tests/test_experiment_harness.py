@@ -146,6 +146,7 @@ from agentteam_runtime.experiment_sandbox import (
     ExperimentSandboxError,
     ExperimentSandboxUnavailable,
     _attach_namespace_evidence,
+    _evaluation_resource_abort_near_pid_limit,
     build_provider_sandbox_descriptor,
     experiment_lifecycle_authority_root,
     load_model_invocation_set_reference,
@@ -7094,6 +7095,45 @@ class ExperimentModeAdapterTests(unittest.TestCase):
             adapter.execute.assert_not_called()
             recovering_controller.common_finalizer.assert_called_once()
 
+    def test_near_pid_limit_fatal_abort_is_resource_exhaustion(self):
+        binding = approved_phase3_resource_envelope_binding()
+        evidence = build_resource_evidence(
+            binding=binding,
+            scope="evaluator",
+            identity={"control_group": "/project/mode/evaluator"},
+            counters={"pids": {"peak": 1500, "events": {"max": 0}}},
+        )
+        execution = {
+            "returncode": 250,
+            "timed_out": False,
+            "stderr": "Fatal Python error: Aborted\n",
+        }
+
+        self.assertTrue(
+            _evaluation_resource_abort_near_pid_limit(
+                execution,
+                evidence,
+                binding,
+            )
+        )
+        evidence["counters"]["pids"]["peak"] = 1400
+        self.assertFalse(
+            _evaluation_resource_abort_near_pid_limit(
+                execution,
+                evidence,
+                binding,
+            )
+        )
+        execution["stderr"] = "ordinary assertion failure"
+        evidence["counters"]["pids"]["peak"] = 1500
+        self.assertFalse(
+            _evaluation_resource_abort_near_pid_limit(
+                execution,
+                evidence,
+                binding,
+            )
+        )
+
     def test_resource_evidence_index_requires_every_registered_invocation(self):
         binding = approved_phase3_resource_envelope_binding()
         with tempfile.TemporaryDirectory() as tmp:
@@ -7227,6 +7267,73 @@ class ExperimentModeAdapterTests(unittest.TestCase):
                     {"sha256": "a" * 64},
                     run_dir / "artifacts" / "common-evaluation.json",
                     {"evaluator_started": False},
+                )
+
+            self.assertTrue(reference["resource_limit_exhausted"])
+
+    def test_resource_evidence_index_reports_near_limit_evaluator_abort(self):
+        binding = approved_phase3_resource_envelope_binding()
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp).resolve()
+            invocation_root = run_dir / "authority" / "lifecycle"
+            resource_path = (
+                invocation_root
+                / "model_invocations"
+                / "INV-RESOURCE-ABORT"
+                / "resource.json"
+            )
+            resource_path.parent.mkdir(parents=True)
+            publish_immutable_json(
+                resource_path,
+                build_resource_evidence(
+                    binding=binding,
+                    scope="workload",
+                    identity={"control_group": "/project/mode/workload"},
+                    counters={},
+                ),
+            )
+            evaluation_path = run_dir / "artifacts" / "common-evaluation.json"
+            evaluation_path.parent.mkdir(parents=True)
+            publish_immutable_json(
+                Path(str(evaluation_path) + ".resources.json"),
+                build_resource_evidence(
+                    binding=binding,
+                    scope="evaluator",
+                    identity={"control_group": "/project/mode/evaluator"},
+                    counters={"pids": {"peak": 1500, "events": {"max": 0}}},
+                ),
+            )
+            request = Mock(
+                resource_envelope_binding=binding,
+                authority_root=str(run_dir / "authority"),
+                run_dir=str(run_dir),
+                run_manifest={
+                    "experiment_run_id": "RUN-RESOURCE-ABORT",
+                    "mode": "single_codex",
+                },
+            )
+            manifest = {
+                "invocation_sets": [
+                    {
+                        "lifecycle_authority_root": str(invocation_root),
+                        "invocation_ids": ["INV-RESOURCE-ABORT"],
+                    }
+                ]
+            }
+            with patch(
+                "agentteam_runtime.experiment_modes."
+                "load_model_invocation_set_reference",
+                return_value=manifest,
+            ):
+                reference = _publish_resource_evidence_index(
+                    request,
+                    {"adapter_output": {}},
+                    {"sha256": "a" * 64},
+                    evaluation_path,
+                    {
+                        "evaluator_started": True,
+                        "failure_reason": "resource_limit_exhausted",
+                    },
                 )
 
             self.assertTrue(reference["resource_limit_exhausted"])
