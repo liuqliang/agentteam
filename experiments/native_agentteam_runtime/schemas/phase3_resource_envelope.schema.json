@@ -14,7 +14,11 @@
   ],
   "properties": {
     "schema_version": {
-      "enum": ["phase3_resource_envelope.v2", "phase3_resource_envelope.v3"]
+      "enum": [
+        "phase3_resource_envelope.v2",
+        "phase3_resource_envelope.v3",
+        "phase3_resource_envelope.v4"
+      ]
     },
     "fairness_policy": {
       "const": "equal_workload_slots_with_metered_agentteam_control_plane_allowance"

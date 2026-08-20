@@ -25,7 +25,8 @@ from jsonschema import Draft202012Validator, FormatChecker
 
 
 LEGACY_RESOURCE_ENVELOPE_SCHEMA_VERSION = "phase3_resource_envelope.v2"
-RESOURCE_ENVELOPE_SCHEMA_VERSION = "phase3_resource_envelope.v3"
+LEGACY_RESOURCE_ENVELOPE_V3_SCHEMA_VERSION = "phase3_resource_envelope.v3"
+RESOURCE_ENVELOPE_SCHEMA_VERSION = "phase3_resource_envelope.v4"
 RESOURCE_EVIDENCE_SCHEMA_VERSION = "phase3_resource_evidence.v1"
 RESOURCE_PREFLIGHT_SCHEMA_VERSION = "phase3_resource_preflight.v1"
 RESOURCE_FAILURE_CLASSIFICATION = "resource_limit_exhausted"
@@ -67,9 +68,9 @@ def approved_phase3_resource_envelope_binding():
 
     return _phase3_resource_envelope_binding(
         schema_version=RESOURCE_ENVELOPE_SCHEMA_VERSION,
-        workload_tasks_max=768,
-        agentteam_mode_tasks_max=1152,
-        project_tasks_max=1536,
+        workload_tasks_max=1024,
+        agentteam_mode_tasks_max=1536,
+        project_tasks_max=2048,
     )
 
 
@@ -78,6 +79,12 @@ def supported_phase3_resource_envelope_bindings():
 
     return (
         approved_phase3_resource_envelope_binding(),
+        _phase3_resource_envelope_binding(
+            schema_version=LEGACY_RESOURCE_ENVELOPE_V3_SCHEMA_VERSION,
+            workload_tasks_max=768,
+            agentteam_mode_tasks_max=1152,
+            project_tasks_max=1536,
+        ),
         _phase3_resource_envelope_binding(
             schema_version=LEGACY_RESOURCE_ENVELOPE_SCHEMA_VERSION,
             workload_tasks_max=384,

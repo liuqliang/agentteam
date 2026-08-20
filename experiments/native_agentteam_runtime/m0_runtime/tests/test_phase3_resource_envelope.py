@@ -410,7 +410,7 @@ class Phase3ResourceEnvelopeTests(unittest.TestCase):
     def test_versioned_contract_has_exact_approved_envelopes(self):
         binding = approved_phase3_resource_envelope_binding()
         self.assertIs(validate_resource_envelope_binding(binding), binding)
-        self.assertEqual(binding["schema_version"], "phase3_resource_envelope.v3")
+        self.assertEqual(binding["schema_version"], "phase3_resource_envelope.v4")
         self.assertEqual(
             binding["envelopes"],
             {
@@ -418,14 +418,14 @@ class Phase3ResourceEnvelopeTests(unittest.TestCase):
                     "cpu_quota": 4,
                     "memory_high_bytes": 8 * GIB,
                     "memory_max_bytes": 12 * GIB,
-                    "tasks_max": 768,
+                    "tasks_max": 1024,
                     "memory_swap_max_bytes": 0,
                 },
                 "single_codex_mode": {
                     "cpu_quota": 4,
                     "memory_high_bytes": 8 * GIB,
                     "memory_max_bytes": 12 * GIB,
-                    "tasks_max": 768,
+                    "tasks_max": 1024,
                     "memory_swap_max_bytes": 0,
                 },
                 "agentteam_control_plane_allowance": {
@@ -439,14 +439,14 @@ class Phase3ResourceEnvelopeTests(unittest.TestCase):
                     "cpu_quota": 8,
                     "memory_high_bytes": 16 * GIB,
                     "memory_max_bytes": 24 * GIB,
-                    "tasks_max": 1152,
+                    "tasks_max": 1536,
                     "memory_swap_max_bytes": 0,
                 },
                 "pilot_project": {
                     "cpu_quota": 16,
                     "memory_high_bytes": 32 * GIB,
                     "memory_max_bytes": 48 * GIB,
-                    "tasks_max": 1536,
+                    "tasks_max": 2048,
                     "memory_swap_max_bytes": 0,
                 },
             },
@@ -464,7 +464,18 @@ class Phase3ResourceEnvelopeTests(unittest.TestCase):
         with self.assertRaisesRegex(ResourceEnvelopeError, "differs"):
             validate_resource_envelope_binding(mutated)
 
-        legacy = supported_phase3_resource_envelope_bindings()[1]
+        supported = supported_phase3_resource_envelope_bindings()
+        legacy_v3 = next(
+            item
+            for item in supported
+            if item["schema_version"] == "phase3_resource_envelope.v3"
+        )
+        self.assertIs(validate_resource_envelope_binding(legacy_v3), legacy_v3)
+        legacy = next(
+            item
+            for item in supported
+            if item["schema_version"] == "phase3_resource_envelope.v2"
+        )
         self.assertEqual(
             legacy["schema_version"],
             "phase3_resource_envelope.v2",
@@ -543,7 +554,7 @@ class Phase3ResourceEnvelopeTests(unittest.TestCase):
             self.assertIn("--property=MemorySwapMax=0", arguments)
             self.assertEqual(
                 identity["units"]["project"]["verified_limits"]["TasksMax"],
-                1536,
+                2048,
             )
             for control_group in (
                 "project",

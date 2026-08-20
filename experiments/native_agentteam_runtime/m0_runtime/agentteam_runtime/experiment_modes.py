@@ -2438,10 +2438,9 @@ def _publish_candidate_patch(request, candidate_workspace):
     guarded_paths = [patch_path, reference_path]
     if split_tests:
         guarded_paths.extend([scored_path, supplemental_path])
-    if any(path.exists() or path.is_symlink() for path in guarded_paths):
-        raise ExperimentModeError(
-            "candidate patch authority already exists"
-        )
+    existing_authority = any(
+        path.exists() or path.is_symlink() for path in guarded_paths
+    )
     index_path = artifacts / ".candidate-patch.index"
     environment = dict(os.environ)
     environment["GIT_INDEX_FILE"] = str(index_path)
@@ -2522,18 +2521,6 @@ def _publish_candidate_patch(request, candidate_workspace):
         raise ExperimentModeError(
             "candidate patch exceeds its retained artifact bound"
         )
-    try:
-        _write_immutable_patch(patch_path, patch)
-        if split_tests:
-            _write_immutable_patch(scored_path, scored_patch)
-            _write_immutable_patch(supplemental_path, supplemental_patch)
-    except OSError as exc:
-        patch_path.unlink(missing_ok=True)
-        scored_path.unlink(missing_ok=True)
-        supplemental_path.unlink(missing_ok=True)
-        raise ExperimentModeError(
-            "candidate patch publication failed"
-        ) from exc
     reference = {
             "schema_version": "experiment_candidate_patch.v1",
             "experiment_run_id": request.run_manifest[
@@ -2563,6 +2550,51 @@ def _publish_candidate_patch(request, candidate_workspace):
                 "supplemental_test_paths": test_paths,
             }
         )
+    if existing_authority:
+        if any(
+            path.is_symlink() or not path.is_file()
+            for path in guarded_paths
+        ):
+            raise ExperimentModeError(
+                "candidate patch authority is incomplete"
+            )
+        expected_payloads = {patch_path: patch}
+        if split_tests:
+            expected_payloads.update(
+                {
+                    scored_path: scored_patch,
+                    supplemental_path: supplemental_patch,
+                }
+            )
+        try:
+            existing_reference = json.loads(
+                reference_path.read_text(encoding="utf-8")
+            )
+            payloads_match = all(
+                path.read_bytes() == expected
+                for path, expected in expected_payloads.items()
+            )
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ExperimentModeError(
+                "candidate patch authority is unreadable"
+            ) from exc
+        if not payloads_match or existing_reference != reference:
+            raise ExperimentModeError(
+                "candidate patch authority differs from candidate workspace"
+            )
+        return
+    try:
+        _write_immutable_patch(patch_path, patch)
+        if split_tests:
+            _write_immutable_patch(scored_path, scored_patch)
+            _write_immutable_patch(supplemental_path, supplemental_patch)
+    except OSError as exc:
+        patch_path.unlink(missing_ok=True)
+        scored_path.unlink(missing_ok=True)
+        supplemental_path.unlink(missing_ok=True)
+        raise ExperimentModeError(
+            "candidate patch publication failed"
+        ) from exc
     publish_immutable_json(
         reference_path,
         reference,

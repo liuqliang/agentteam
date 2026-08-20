@@ -87,7 +87,7 @@
     },
     "argv": {
       "type": "array",
-      "maxItems": 128,
+      "maxItems": 256,
       "items": {
         "type": "string",
         "minLength": 1

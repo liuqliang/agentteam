@@ -7335,6 +7335,8 @@ class ExperimentModeAdapterTests(unittest.TestCase):
 
             _publish_candidate_patch(request, repository)
 
+            _publish_candidate_patch(request, repository)
+
             patch_path = run_dir / "artifacts/candidate.patch"
             reference = json.loads(
                 (run_dir / "artifacts/candidate-patch.json").read_text(
@@ -13337,6 +13339,26 @@ class ExperimentSandboxTests(unittest.TestCase):
                 ),
                 evidence,
             )
+            bounded_argv_evidence = copy.deepcopy(evidence)
+            bounded_argv_evidence["argv"] = ["argument"] * 256
+            self.assertEqual(
+                validate_evaluation_evidence(
+                    bounded_argv_evidence,
+                    authority_root=root,
+                    invocation_set_reference=invocation_set_reference,
+                    experiment_protocol_reference=protocol_reference,
+                    provider_sandbox_reference=sandbox_reference,
+                    canary_path=fixture["canary"],
+                ),
+                bounded_argv_evidence,
+            )
+            oversized_argv_evidence = copy.deepcopy(bounded_argv_evidence)
+            oversized_argv_evidence["argv"].append("overflow")
+            with self.assertRaisesRegex(
+                ExperimentSandboxError,
+                "schema failed at argv.*too long",
+            ):
+                validate_evaluation_evidence(oversized_argv_evidence)
             blocked_evidence = copy.deepcopy(evidence)
             blocked_evidence["evaluation_status"] = "blocked"
             blocked_evidence["promotion_eligible"] = False
