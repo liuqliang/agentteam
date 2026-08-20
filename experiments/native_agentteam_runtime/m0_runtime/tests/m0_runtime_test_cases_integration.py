@@ -1814,6 +1814,36 @@ class IntegrationMixin:
             self.assertEqual(result["integration_verification_exit_code"], 0)
 
 
+    def test_integration_verification_timeout_stops_process_group(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            worktree = Path(tmp) / "repo"
+            worktree.mkdir()
+            started = time.monotonic()
+            result = run_integration_verification(
+                [
+                    sys.executable,
+                    "-c",
+                    (
+                        "import subprocess,sys,time; "
+                        "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)']); "
+                        "print(child.pid, flush=True); time.sleep(60)"
+                    ),
+                ],
+                worktree,
+                timeout_seconds=0.2,
+            )
+
+            self.assertLess(time.monotonic() - started, 7)
+            self.assertEqual(result["integration_verification_status"], "failed")
+            self.assertTrue(result["integration_verification_timed_out"])
+            self.assertEqual(result["integration_verification_timeout_seconds"], 0.2)
+            child_pid = int(result["integration_verification_stdout"].strip())
+            deadline = time.monotonic() + 2
+            while Path(f"/proc/{child_pid}").exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertFalse(Path(f"/proc/{child_pid}").exists())
+
+
     def test_integration_verification_addition_missing_executable_is_recorded(self):
         with tempfile.TemporaryDirectory() as tmp:
             worktree = Path(tmp) / "repo"

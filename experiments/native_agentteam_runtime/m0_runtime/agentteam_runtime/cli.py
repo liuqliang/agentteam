@@ -140,6 +140,12 @@ def main(argv=None):
         help="JSON array command to run in the integration worktree after patch application.",
     )
     parser.add_argument(
+        "--integration-verification-timeout-seconds",
+        type=int,
+        default=1800,
+        help="Maximum wall time for the primary integration verification command.",
+    )
+    parser.add_argument(
         "--initial-integration-base-ref",
         help="Optional git ref used when first creating the integration baseline worktree.",
     )
@@ -496,6 +502,9 @@ def _run_supervised_two_phase_scheduler(
         lease_timeout_seconds=args.lease_timeout_seconds,
         integrate_accepted_patch=args.integrate_accepted_patch,
         integration_verification_command=integration_verification_command,
+        integration_verification_timeout_seconds=(
+            args.integration_verification_timeout_seconds
+        ),
         initial_integration_base_ref=getattr(args, "initial_integration_base_ref", None),
         commit_verified_integration=args.commit_verified_integration,
         auto_decompose=args.auto_decompose_backlog,

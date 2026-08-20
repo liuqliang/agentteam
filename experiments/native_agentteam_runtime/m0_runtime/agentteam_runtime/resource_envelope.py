@@ -28,7 +28,8 @@ LEGACY_RESOURCE_ENVELOPE_SCHEMA_VERSION = "phase3_resource_envelope.v2"
 LEGACY_RESOURCE_ENVELOPE_V3_SCHEMA_VERSION = "phase3_resource_envelope.v3"
 LEGACY_RESOURCE_ENVELOPE_V4_SCHEMA_VERSION = "phase3_resource_envelope.v4"
 LEGACY_RESOURCE_ENVELOPE_V5_SCHEMA_VERSION = "phase3_resource_envelope.v5"
-RESOURCE_ENVELOPE_SCHEMA_VERSION = "phase3_resource_envelope.v6"
+LEGACY_RESOURCE_ENVELOPE_V6_SCHEMA_VERSION = "phase3_resource_envelope.v6"
+RESOURCE_ENVELOPE_SCHEMA_VERSION = "phase3_resource_envelope.v7"
 RESOURCE_EVIDENCE_SCHEMA_VERSION = "phase3_resource_evidence.v1"
 RESOURCE_PREFLIGHT_SCHEMA_VERSION = "phase3_resource_preflight.v1"
 RESOURCE_FAILURE_CLASSIFICATION = "resource_limit_exhausted"
@@ -75,9 +76,9 @@ def approved_phase3_resource_envelope_binding():
     return _phase3_resource_envelope_binding(
         schema_version=RESOURCE_ENVELOPE_SCHEMA_VERSION,
         workload_tasks_max=1536,
-        control_plane_tasks_max=768,
-        agentteam_mode_tasks_max=2304,
-        project_tasks_max=3072,
+        control_plane_tasks_max=1536,
+        agentteam_mode_tasks_max=3072,
+        project_tasks_max=4096,
         cpu_affinity_policy=CPU_AFFINITY_POLICY,
     )
 
@@ -87,6 +88,14 @@ def supported_phase3_resource_envelope_bindings():
 
     return (
         approved_phase3_resource_envelope_binding(),
+        _phase3_resource_envelope_binding(
+            schema_version=LEGACY_RESOURCE_ENVELOPE_V6_SCHEMA_VERSION,
+            workload_tasks_max=1536,
+            control_plane_tasks_max=768,
+            agentteam_mode_tasks_max=2304,
+            project_tasks_max=3072,
+            cpu_affinity_policy=CPU_AFFINITY_POLICY,
+        ),
         _phase3_resource_envelope_binding(
             schema_version=LEGACY_RESOURCE_ENVELOPE_V5_SCHEMA_VERSION,
             workload_tasks_max=1536,

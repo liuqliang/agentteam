@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import sqlite3
 import subprocess
 import tempfile
@@ -4302,21 +4303,54 @@ def _git_apply_reverse_check(worktree, patch_path):
     return completed.returncode == 0
 
 
-def run_integration_verification(command, integration_worktree_path):
-    completed = subprocess.run(
+def run_integration_verification(
+    command,
+    integration_worktree_path,
+    timeout_seconds=1800,
+):
+    if (
+        not isinstance(timeout_seconds, (int, float))
+        or isinstance(timeout_seconds, bool)
+        or timeout_seconds <= 0
+    ):
+        raise ValueError(
+            "integration verification timeout_seconds must be positive"
+        )
+    process = subprocess.Popen(
         list(command),
         cwd=integration_worktree_path,
         env=_integration_verification_env(integration_worktree_path),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-        check=False,
+        start_new_session=True,
     )
+    timed_out = False
+    try:
+        stdout, stderr = process.communicate(timeout=timeout_seconds)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            stdout, stderr = process.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            stdout, stderr = process.communicate()
     return {
-        "integration_verification_status": "passed" if completed.returncode == 0 else "failed",
-        "integration_verification_exit_code": completed.returncode,
-        "integration_verification_stdout": completed.stdout,
-        "integration_verification_stderr": completed.stderr,
+        "integration_verification_status": (
+            "passed" if process.returncode == 0 and not timed_out else "failed"
+        ),
+        "integration_verification_exit_code": process.returncode,
+        "integration_verification_stdout": stdout,
+        "integration_verification_stderr": stderr,
+        "integration_verification_timed_out": timed_out,
+        "integration_verification_timeout_seconds": timeout_seconds,
     }
 
 

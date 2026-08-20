@@ -171,6 +171,7 @@ class TwoPhaseFileScheduler:
         lease_timeout_seconds=900,
         integrate_accepted_patch=False,
         integration_verification_command=None,
+        integration_verification_timeout_seconds=1800,
         initial_integration_base_ref=None,
         commit_verified_integration=False,
         state_path=None,
@@ -199,6 +200,14 @@ class TwoPhaseFileScheduler:
             raise ValueError("max_attempts must be at least 1")
         if lease_timeout_seconds < 0:
             raise ValueError("lease_timeout_seconds must be at least 0")
+        if (
+            not isinstance(integration_verification_timeout_seconds, (int, float))
+            or isinstance(integration_verification_timeout_seconds, bool)
+            or integration_verification_timeout_seconds <= 0
+        ):
+            raise ValueError(
+                "integration_verification_timeout_seconds must be positive"
+            )
         if decomposition_max_waves < 1:
             raise ValueError("decomposition_max_waves must be at least 1")
         if not isinstance(experiment_controller_required, bool):
@@ -243,6 +252,9 @@ class TwoPhaseFileScheduler:
         self.lease_timeout_seconds = lease_timeout_seconds
         self.integrate_accepted_patch = integrate_accepted_patch
         self.integration_verification_command = integration_verification_command
+        self.integration_verification_timeout_seconds = (
+            integration_verification_timeout_seconds
+        )
         self.initial_integration_base_ref = initial_integration_base_ref
         self.commit_verified_integration = commit_verified_integration
         self.auto_decompose = auto_decompose
@@ -3002,6 +3014,9 @@ class TwoPhaseFileScheduler:
                 verification = run_integration_verification(
                     self.integration_verification_command,
                     integration["integration_worktree_path"],
+                    timeout_seconds=(
+                        self.integration_verification_timeout_seconds
+                    ),
                 )
                 verification_additions = _runtime_verification_additions(
                     {"output": result.get("runtime_output", {})}

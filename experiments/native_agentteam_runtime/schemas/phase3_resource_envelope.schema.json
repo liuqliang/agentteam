@@ -19,7 +19,8 @@
         "phase3_resource_envelope.v3",
         "phase3_resource_envelope.v4",
         "phase3_resource_envelope.v5",
-        "phase3_resource_envelope.v6"
+        "phase3_resource_envelope.v6",
+        "phase3_resource_envelope.v7"
       ]
     },
     "fairness_policy": {

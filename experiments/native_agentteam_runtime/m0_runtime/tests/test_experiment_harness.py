@@ -89,6 +89,7 @@ from agentteam_runtime.experiment_modes import (
     _common_mode_contract,
     _experiment_controller_roots,
     _publish_resource_evidence_index,
+    _validate_sealed_mode_result,
     _register_provider_launch,
     AgentTeamDirectModeAdapter,
     AgentTeamFullModeAdapter,
@@ -6960,6 +6961,57 @@ class ExperimentResultBundleTests(unittest.TestCase):
 
 
 class ExperimentModeAdapterTests(unittest.TestCase):
+    def test_sealed_terminal_uses_resource_failure_reclassification(self):
+        request = Mock(
+            run_manifest={
+                "experiment_run_id": "RUN-RESOURCE-TERMINAL",
+                "protocol_sha256": "a" * 64,
+                "mode": "agentteam_direct",
+            }
+        )
+        request.run_manifest["run_manifest_sha256"] = canonical_json_sha256(
+            request.run_manifest
+        )
+        evaluation = {
+            "evaluation_status": "failed",
+            "evaluation_sha256": "b" * 64,
+            "evaluation_relative_path": "artifacts/common-evaluation.json",
+            "evaluator_sha256": "c" * 64,
+        }
+        invocation_set_reference = {"sha256": "d" * 64}
+        sealed = {
+            "bundle": {
+                "experiment_run_id": "RUN-RESOURCE-TERMINAL",
+                "protocol_sha256": "a" * 64,
+                "run_manifest_sha256": canonical_json_sha256(
+                    request.run_manifest
+                ),
+                "mode": "agentteam_direct",
+                "terminal_status": "infrastructure_failed",
+                "acceptance_result": {
+                    "status": "failed",
+                    "evaluation_sha256": "b" * 64,
+                },
+                "result_evidence": {
+                    "evaluation_relative_path": (
+                        "artifacts/common-evaluation.json"
+                    ),
+                    "evaluation_sha256": "b" * 64,
+                    "evaluator_sha256": "c" * 64,
+                    "invocation_set_reference_sha256": "d" * 64,
+                },
+            }
+        }
+
+        _validate_sealed_mode_result(
+            request,
+            {"terminal_status": "failed"},
+            invocation_set_reference,
+            evaluation,
+            sealed,
+            {"resource_limit_exhausted": True},
+        )
+
     def test_each_mode_run_has_an_independent_budget_controller(self):
         protocol = _protocol()
         root = Path("/tmp/phase3-controller-scope")

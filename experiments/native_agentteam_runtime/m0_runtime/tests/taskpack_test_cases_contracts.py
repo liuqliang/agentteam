@@ -397,6 +397,7 @@ class ContractsMixin:
                 run_root=run_root,
                 trusted_project_root=repo,
                 trusted_verification_command=trusted_command,
+                trusted_verification_timeout_seconds=600,
             )
 
             self.assertEqual(
@@ -407,6 +408,13 @@ class ContractsMixin:
                     )
                 ),
                 trusted_command,
+            )
+            self.assertEqual(
+                _arg_value(
+                    args,
+                    "--integration-verification-timeout-seconds",
+                ),
+                "600",
             )
 
 

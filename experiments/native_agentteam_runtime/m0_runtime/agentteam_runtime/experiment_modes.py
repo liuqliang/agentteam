@@ -341,6 +341,7 @@ class ExperimentCommonFinalizer:
             invocation_set_reference,
             evaluation,
             sealed,
+            resource_evidence_reference,
         )
         cleanup = _ensure_sealed_result_cleanup(
             request.run_dir,
@@ -1329,6 +1330,7 @@ class AgentTeamDirectModeAdapter:
         semantic_authority_sha256=None,
         runtime_taskpack_sha256=None,
         integration_verification_command=None,
+        integration_verification_timeout_seconds=600,
     ):
         self.frozen_taskpack_dir = str(
             Path(frozen_taskpack_dir).resolve(strict=True)
@@ -1337,6 +1339,9 @@ class AgentTeamDirectModeAdapter:
         self.runtime_taskpack_sha256 = runtime_taskpack_sha256
         self.integration_verification_command = copy.deepcopy(
             integration_verification_command
+        )
+        self.integration_verification_timeout_seconds = (
+            integration_verification_timeout_seconds
         )
 
     def preflight(self, request):
@@ -1397,6 +1402,9 @@ class AgentTeamDirectModeAdapter:
             trusted_verification_command=(
                 self.integration_verification_command
                 or request.protocol["acceptance"]["command"]
+            ),
+            trusted_verification_timeout_seconds=(
+                self.integration_verification_timeout_seconds
             ),
             experiment_runtime_context=(
                 _experiment_runtime_context(request)
@@ -1461,10 +1469,18 @@ class AgentTeamFullModeAdapter:
 
     mode = "agentteam_full"
 
-    def __init__(self, *, integration_verification_command=None):
+    def __init__(
+        self,
+        *,
+        integration_verification_command=None,
+        integration_verification_timeout_seconds=600,
+    ):
         self._frozen_taskpack = None
         self.integration_verification_command = copy.deepcopy(
             integration_verification_command
+        )
+        self.integration_verification_timeout_seconds = (
+            integration_verification_timeout_seconds
         )
 
     def preflight(self, _request):
@@ -1626,6 +1642,9 @@ class AgentTeamFullModeAdapter:
             trusted_verification_command=(
                 self.integration_verification_command
                 or request.protocol["acceptance"]["command"]
+            ),
+            trusted_verification_timeout_seconds=(
+                self.integration_verification_timeout_seconds
             ),
             experiment_runtime_context=(
                 _experiment_runtime_context(request)
@@ -2765,10 +2784,9 @@ def _build_common_result_bundle(
         result_evidence.update(resource_reference)
     if resource_limit_exhausted:
         regressions.append("resource_limit_exhausted")
-    terminal_status = (
-        "infrastructure_failed"
-        if resource_limit_exhausted
-        else mode_result["terminal_status"]
+    terminal_status = _normalized_mode_terminal_status(
+        mode_result["terminal_status"],
+        resource_evidence_reference,
     )
     return build_experiment_result_bundle(
         protocol=request.protocol,
@@ -3577,6 +3595,7 @@ def _validate_sealed_mode_result(
     invocation_set_reference,
     evaluation,
     sealed,
+    resource_evidence_reference=None,
 ):
     bundle = sealed.get("bundle") if isinstance(sealed, dict) else None
     if not isinstance(bundle, dict):
@@ -3592,7 +3611,10 @@ def _validate_sealed_mode_result(
             request.run_manifest
         ),
         "mode": request.run_manifest["mode"],
-        "terminal_status": mode_result["terminal_status"],
+        "terminal_status": _normalized_mode_terminal_status(
+            mode_result["terminal_status"],
+            resource_evidence_reference,
+        ),
     }
     for field, value in expected.items():
         if bundle.get(field) != value:
@@ -3623,3 +3645,15 @@ def _validate_sealed_mode_result(
         raise ExperimentModeError(
             "sealed result evidence differs from common authorities"
         )
+
+
+def _normalized_mode_terminal_status(
+    terminal_status,
+    resource_evidence_reference,
+):
+    if (
+        isinstance(resource_evidence_reference, dict)
+        and resource_evidence_reference.get("resource_limit_exhausted") is True
+    ):
+        return "infrastructure_failed"
+    return terminal_status

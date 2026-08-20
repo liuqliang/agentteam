@@ -4084,6 +4084,7 @@ def build_taskpack_runtime_args(
     trusted_model=None,
     trusted_codex_timeout_seconds=None,
     trusted_verification_command=None,
+    trusted_verification_timeout_seconds=None,
     trusted_codex_command=None,
     worker_max_restart_count=None,
 ):
@@ -4190,6 +4191,15 @@ def build_taskpack_runtime_args(
                 project_root,
             )
     command_json = json.dumps(verification_command)
+    if trusted_verification_timeout_seconds is not None:
+        if (
+            not isinstance(trusted_verification_timeout_seconds, int)
+            or isinstance(trusted_verification_timeout_seconds, bool)
+            or not 1 <= trusted_verification_timeout_seconds <= 86400
+        ):
+            raise TaskpackValidationError(
+                "trusted verification timeout must be an integer from 1 to 86400"
+            )
 
     run_root = Path(run_root).resolve()
     run_dir = (run_root / taskpack_id).resolve()
@@ -4238,6 +4248,13 @@ def build_taskpack_runtime_args(
         args.extend(["--codex-model", codex_model])
     args.append("--integrate-accepted-patch")
     args.extend(["--integration-verification-command-json", command_json])
+    if trusted_verification_timeout_seconds is not None:
+        args.extend(
+            [
+                "--integration-verification-timeout-seconds",
+                str(trusted_verification_timeout_seconds),
+            ]
+        )
     if daemon and initial_integration_base_ref:
         args.extend(["--initial-integration-base-ref", str(initial_integration_base_ref)])
     if commit_verified_integration:
