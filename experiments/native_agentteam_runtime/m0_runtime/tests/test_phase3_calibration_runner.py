@@ -103,6 +103,30 @@ class Phase3CalibrationRunnerTests(unittest.TestCase):
         )
         self.assertEqual({call[0]["repetition_index"] for call in executor.calls}, {0})
 
+    def test_exact_execution_bound_seals_completion(self):
+        selection, preregistrations, contract = self._authorities()
+        calibration = build_phase3_single_instance_calibration_contract(contract)
+        executor = _Executor()
+        with tempfile.TemporaryDirectory() as temporary:
+            runner = Phase3SingleInstanceCalibrationRunner(
+                Path(temporary),
+                pilot_id="bounded-step-calibration",
+                pilot_contract=contract,
+                live_authorization=_live_authorization(contract),
+                selection=selection,
+                preregistrations_by_instance=preregistrations,
+                expected_epoch_number=1,
+                expected_epoch_sha256="6" * 64,
+                executor=executor,
+                calibration_contract=calibration,
+            )
+            state = runner.run(max_executions=3)
+
+        self.assertEqual(state["status"], "completed")
+        self.assertIsNotNone(state["finished_at"])
+        self.assertIsNone(state["active"])
+        self.assertEqual(len(executor.calls), 3)
+
     def test_rejects_multi_instance_pilot(self):
         selection, preregistrations, contract = _build()
         self.assertGreater(len(selection["ordered_instance_ids"]), 1)

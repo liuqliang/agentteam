@@ -997,7 +997,17 @@ class Phase3PilotRunner:
                 self._accept_result(state, entry, attempt_index, result)
                 self._write_state(state)
             executions += 1
-        return self.status()
+        with self._lease():
+            self._validate_authorities()
+            manifest = self._load_manifest()
+            state = self._load_state()
+            self._validate_state(state, manifest)
+            if state["status"] == "running" and state.get("active") is None:
+                if self._next_entry(state) is None:
+                    state["status"] = "completed"
+                    state["finished_at"] = _utc_now()
+                self._write_state(state)
+            return copy.deepcopy(state)
 
     def status(self):
         with self._lease():
