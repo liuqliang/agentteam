@@ -503,7 +503,7 @@ def _run_supervised_two_phase_scheduler(
         integrate_accepted_patch=args.integrate_accepted_patch,
         integration_verification_command=integration_verification_command,
         integration_verification_timeout_seconds=(
-            args.integration_verification_timeout_seconds
+            getattr(args, "integration_verification_timeout_seconds", 1800)
         ),
         initial_integration_base_ref=getattr(args, "initial_integration_base_ref", None),
         commit_verified_integration=args.commit_verified_integration,
