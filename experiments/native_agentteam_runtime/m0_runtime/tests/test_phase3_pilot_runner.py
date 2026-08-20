@@ -425,11 +425,21 @@ class Phase3PilotRunnerTests(unittest.TestCase):
             self.assertEqual(score["image_manifest_digest"], digest)
             self.assertEqual(score["swe_style_partial_score"], 0.65)
 
-    def test_swe_evo_container_binds_and_reads_back_cpu_affinity(self):
+    def test_swe_evo_container_binds_every_exec_to_cpu_affinity(self):
         captured = {}
+
+        class FakeApi:
+            @staticmethod
+            def exec_create(container, command, *args, **kwargs):
+                captured["api_exec"] = (container, command, args, kwargs)
+                return {"Id": "exec-id"}
+
+        class FakeClient:
+            api = FakeApi()
 
         class FakeContainer:
             def __init__(self, values):
+                self.client = FakeClient()
                 self.attrs = {
                     "HostConfig": {
                         "CpuPeriod": values["cpu_period"],
@@ -438,11 +448,15 @@ class Phase3PilotRunnerTests(unittest.TestCase):
                         "MemoryReservation": values["mem_reservation"],
                         "MemorySwap": values["memswap_limit"],
                         "PidsLimit": values["pids_limit"],
-                        "CpusetCpus": values["cpuset_cpus"],
                     }
                 }
 
             def reload(self):
+                return None
+
+            @staticmethod
+            def exec_run(command, *args, **kwargs):
+                captured["model_exec"] = (command, args, kwargs)
                 return None
 
         class FakeContainers:
@@ -459,8 +473,18 @@ class Phase3PilotRunnerTests(unittest.TestCase):
             limits,
             cpu_affinity=[0, 1, 2, 3],
         )
-        containers.create("image")
-        self.assertEqual(captured["cpuset_cpus"], "0,1,2,3")
+        container = containers.create("image")
+        container.exec_run("git status", workdir="/testbed")
+        container.client.api.exec_create("container-id", "/bin/bash /eval.sh")
+        self.assertNotIn("cpuset_cpus", captured)
+        self.assertEqual(
+            captured["model_exec"][0],
+            "taskset -c 0,1,2,3 git status",
+        )
+        self.assertEqual(
+            captured["api_exec"][1],
+            "taskset -c 0,1,2,3 /bin/bash /eval.sh",
+        )
 
     def test_swe_evo_evaluator_rejects_gold_drift(self):
         row = {

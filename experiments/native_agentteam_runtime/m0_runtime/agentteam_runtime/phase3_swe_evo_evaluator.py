@@ -712,10 +712,6 @@ class _ResourceBoundContainers:
             "memswap_limit": self._limits["memory_max_bytes"],
             "pids_limit": self._limits["tasks_max"],
         }
-        if self._cpu_affinity is not None:
-            expected["cpuset_cpus"] = ",".join(
-                str(cpu_id) for cpu_id in self._cpu_affinity
-            )
         overlap = set(expected).intersection(kwargs)
         if overlap:
             raise Phase3SweEvoEvaluatorError("upstream evaluator supplied resource limits")
@@ -730,8 +726,6 @@ class _ResourceBoundContainers:
             "memswap_limit": host.get("MemorySwap"),
             "pids_limit": host.get("PidsLimit"),
         }
-        if self._cpu_affinity is not None:
-            observed["cpuset_cpus"] = host.get("CpusetCpus")
         if observed != expected:
             try:
                 container.remove(force=True)
@@ -739,7 +733,72 @@ class _ResourceBoundContainers:
                 raise Phase3SweEvoEvaluatorError(
                     "evaluator container resource readback differs from authority"
                 )
+        if self._cpu_affinity is not None:
+            return _AffinityBoundContainer(container, self._cpu_affinity)
         return container
+
+
+class _AffinityBoundContainer:
+    def __init__(self, container, cpu_affinity):
+        self._container = container
+        self._cpu_affinity = list(cpu_affinity)
+        self.client = _AffinityBoundClient(
+            container.client,
+            self._cpu_affinity,
+        )
+
+    def __getattr__(self, name):
+        return getattr(self._container, name)
+
+    def exec_run(self, command, *args, **kwargs):
+        return self._container.exec_run(
+            _affinity_bound_command(command, self._cpu_affinity),
+            *args,
+            **kwargs,
+        )
+
+
+class _AffinityBoundClient:
+    def __init__(self, client, cpu_affinity):
+        self._client = client
+        self.api = _AffinityBoundApi(client.api, cpu_affinity)
+
+    def __getattr__(self, name):
+        return getattr(self._client, name)
+
+
+class _AffinityBoundApi:
+    def __init__(self, api, cpu_affinity):
+        self._api = api
+        self._cpu_affinity = list(cpu_affinity)
+
+    def __getattr__(self, name):
+        return getattr(self._api, name)
+
+    def exec_create(self, container, command, *args, **kwargs):
+        return self._api.exec_create(
+            container,
+            _affinity_bound_command(command, self._cpu_affinity),
+            *args,
+            **kwargs,
+        )
+
+
+def _affinity_bound_command(command, cpu_affinity):
+    prefix = [
+        "taskset",
+        "-c",
+        ",".join(str(cpu_id) for cpu_id in cpu_affinity),
+    ]
+    if isinstance(command, str):
+        return " ".join(prefix) + " " + command
+    if isinstance(command, (list, tuple)) and all(
+        isinstance(argument, str) for argument in command
+    ):
+        return [*prefix, *command]
+    raise Phase3SweEvoEvaluatorError(
+        "evaluator container command cannot be affinity-bound"
+    )
 
 
 def _evaluator_cpu_affinity(binding, limits):
