@@ -1,0 +1,126 @@
+{
+  "schema_version": "requests_full_taskpack_validation.v1",
+  "status": "mechanism_validated_candidate_rejected",
+  "executed_at": "2026-08-21",
+  "instance_id": "psf__requests_v2.4.0_v2.4.1",
+  "source": {
+    "commit": "95161ed313db11296c3bd473336340dbb19bb347",
+    "tree": "ad6b385fee1424258097703f8d4a2a6a587e10a0"
+  },
+  "runs": [
+    {
+      "run_id": "requests-2-4-1-full-routing-v1",
+      "taskpack_sha256": "d03a71fd147b8b8138e4b37d0d5dc6aad46cb763a35f1115f5f5fc6a0dc203a3",
+      "status": "infrastructure_blocked",
+      "model_invocations": 0,
+      "total_tokens": 0,
+      "finding": "A sandboxed launch could not reach the user systemd execution group."
+    },
+    {
+      "run_id": "requests-2-4-1-full-routing-v2",
+      "taskpack_sha256": "a4c2b43b1b54da831a7ddd87086b28b76f290e25b1746fc35b26132d4afc0fb5",
+      "status": "blocked",
+      "model_invocations": 6,
+      "usage": {
+        "input_tokens": 2624917,
+        "cached_input_tokens": 2313728,
+        "output_tokens": 41092,
+        "reasoning_tokens": 16932,
+        "total_tokens": 2666009
+      },
+      "findings": [
+        "Release-wide verification rejected valid partial integrations.",
+        "Terra produced two malformed final JSON objects after completing a valid focused patch.",
+        "Free-form stdout markers overrode the explicit invalid-output error code in retry classification."
+      ]
+    },
+    {
+      "run_id": "requests-2-4-1-full-routing-v3",
+      "taskpack_sha256": "681e09396bb8208ce1d3d2769e0283142adec1339b403b01a272e14444d2f76a",
+      "status": "completed",
+      "implementation_tasks": 3,
+      "independent_reviews": 2,
+      "blocked_tasks": 0,
+      "model_invocations": 5,
+      "usage": {
+        "input_tokens": 1189090,
+        "cached_input_tokens": 1025792,
+        "output_tokens": 20417,
+        "reasoning_tokens": 8543,
+        "total_tokens": 1209507
+      },
+      "strict_public_verification": "passed",
+      "candidate_patch_sha256": "867729f7684e2ef63221eca556e99e6e2ff79b1c833d467b267057583276c537",
+      "official_evaluation": {
+        "status": "completed",
+        "resolved": false,
+        "f2p_success": 1,
+        "f2p_total": 2,
+        "p2p_success": 127,
+        "p2p_total": 136,
+        "swe_style_partial_score": 0.636765,
+        "wall_time_seconds": 533.9085805000504,
+        "report_sha256": "047418ed078d6f53ee1319c3e103988fe1c24495f8a2258fd11dcb15ae4ad8f4"
+      }
+    },
+    {
+      "run_id": "requests-2-4-1-security-repair-v4",
+      "taskpack_sha256": "27b15466ea14eba90ab7614568d0d58410f4f3828f7c0d0af600982513805a4e",
+      "status": "completed",
+      "implementation_tasks": 1,
+      "independent_reviews": 1,
+      "blocked_tasks": 0,
+      "model_invocations": 2,
+      "usage": {
+        "input_tokens": 235838,
+        "cached_input_tokens": 185344,
+        "output_tokens": 5254,
+        "reasoning_tokens": 1714,
+        "total_tokens": 241092
+      },
+      "strict_public_verification": "passed",
+      "candidate_patch_sha256": "5a9ca2e8213401aff1da149bd1f166e39494ebad82b9f62bb7f278f6e1a13d3d",
+      "official_evaluation": {
+        "status": "completed",
+        "resolved": false,
+        "f2p_success": 0,
+        "f2p_total": 2,
+        "p2p_success": 94,
+        "p2p_total": 136,
+        "swe_style_partial_score": 0.238235,
+        "wall_time_seconds": 148.7874694430502,
+        "report_sha256": "9d0a782440effa4ce2b13eefa204e30cf45fa5745792f514900a07cf9b57f007"
+      }
+    }
+  ],
+  "aggregate_provider_usage": {
+    "model_invocations": 13,
+    "input_tokens": 4049845,
+    "cached_input_tokens": 3524864,
+    "output_tokens": 66763,
+    "reasoning_tokens": 27189,
+    "total_tokens": 4116608
+  },
+  "successful_runtime_path_usage": {
+    "runs": [
+      "requests-2-4-1-full-routing-v3",
+      "requests-2-4-1-security-repair-v4"
+    ],
+    "input_tokens": 1424928,
+    "cached_input_tokens": 1211136,
+    "output_tokens": 25671,
+    "reasoning_tokens": 10257,
+    "total_tokens": 1450599
+  },
+  "official_image": {
+    "reference": "ghcr.io/epoch-research/swe-bench.eval.x86_64.psf__requests-2193",
+    "manifest_digest": "sha256:c768b34d5596f879d80f052e609d1ebc13338245d8331266ef7af26b29b9cccf",
+    "evaluator_sha256": "6dd1361a68096c2c4c0532be054ee8cf50532dea8508a3c9d96453beea7a8219"
+  },
+  "decision": {
+    "runtime_mechanism": "accepted_for_this_validation",
+    "requests_candidate": "rejected",
+    "source_merge": "not_authorized",
+    "reason": "The complete taskpack path executed, but neither retained candidate resolved the frozen official evaluator."
+  }
+}

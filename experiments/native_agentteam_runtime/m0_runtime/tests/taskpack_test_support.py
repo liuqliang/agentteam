@@ -130,13 +130,25 @@ def freeze_taskpack(
     )
 
 
-def _init_repo(path):
+def _init_repo(path, *, with_verification_test=False):
     path.mkdir(parents=True)
     subprocess.run(["git", "init"], cwd=path, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=path, check=True)
     subprocess.run(["git", "config", "user.name", "Test User"], cwd=path, check=True)
     (path / "README.md").write_text("# fixture\n", encoding="utf-8")
-    subprocess.run(["git", "add", "README.md"], cwd=path, check=True)
+    tracked = ["README.md"]
+    if with_verification_test:
+        (path / "test_fixture.py").write_text(
+            "from pathlib import Path\n"
+            "import unittest\n\n"
+            "class FixtureTests(unittest.TestCase):\n"
+            "    def test_fixture_readme_is_preserved(self):\n"
+            "        readme = Path(__file__).with_name('README.md')\n"
+            "        self.assertTrue(readme.read_text(encoding='utf-8').startswith('# fixture'))\n",
+            encoding="utf-8",
+        )
+        tracked.append("test_fixture.py")
+    subprocess.run(["git", "add", *tracked], cwd=path, check=True)
     subprocess.run(["git", "commit", "-m", "init"], cwd=path, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 

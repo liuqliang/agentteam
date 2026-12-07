@@ -53,8 +53,9 @@ Logical AgentTeam roles map onto the current Codex execution model as follows:
 | Semantic Feedback Agent | Ephemeral subagent that drafts CRs only |
 
 The system must be resumable after the main session loses context. Resumption
-starts by reading `INDEX.json`, `events.jsonl`, backlog state, repo map
-freshness, and the latest task/result records.
+starts from the local runtime bootstrap and hot compact state, then reads
+indexed authority artifacts or full SOP sections only when a process mode,
+recovery condition, or conflict requires them.
 
 ## End-To-End Loop
 
@@ -64,7 +65,8 @@ semantic contract artifacts
   -> implementation roadmap check
   -> backlog generation
   -> milestone selection
-  -> task slicing
+  -> semantic task slicing
+  -> process mode classification
   -> repo map freshness check
   -> context build
   -> worker dispatch
@@ -79,6 +81,46 @@ semantic contract artifacts
 
 The user should not be asked to split normal tasks. Human intervention is
 reserved for explicit stop conditions.
+
+## Runtime Bootstrap And Process Modes
+
+The full SOP set is authority, not the default runtime hot path. After context
+compaction or a fresh agent window, the implementation orchestrator should use a
+short local bootstrap before reading full SOP documents.
+
+Default bootstrap reads:
+
+1. local `AGENTS.md`, `CODEX_MUST_READ.md`, or equivalent run bootstrap;
+2. local machine-readable process policy when present;
+3. `current_task.json`;
+4. `backlog.json`;
+5. the tail of `events.jsonl`;
+6. repository status or equivalent workspace snapshot.
+
+Compressed chat summaries are navigation hints only. They must not define
+process authority, semantic truth, task status, or completion evidence.
+
+The bootstrap must be enough to execute ordinary work without rereading this
+SOP. It should state the authority stack, default evidence mode, allowed and
+forbidden routine writes, upgrade triggers, verification minimums, and full-SOP
+read triggers.
+
+Every selected task should be classified into one process mode before work
+starts:
+
+| Mode | Use when | Default evidence |
+|---|---|---|
+| `compact_l0_l1` | Main-agent local edit with bounded scope, available verification, and no semantic/API/ABI/config/security/concurrency risk. | Compact event plus generated Git/diff evidence, verification, functional impact, and next action. |
+| `exploration_only` | Read-only localization, build/test discovery, or blocker diagnosis. | No event unless task choice, risk, route, or blocker state changes. |
+| `subagent_recorded` | A subagent materially reduces context pressure, latency, or risk, with explicit independent scope. | Compact dispatch event and compact result event. |
+| `l2_lite` | Cross-file or small cross-module slice with verification available and no semantic-contract or externally visible behavior change. | Compact result, formal risk note, verification summary, and optional orchestrator review. |
+| `heavy_l2_l3` | Verification is missing/skipped/inconclusive, scope is uncertain, public/internal API or build/test/config changes materially, or high-risk paths are touched. | Relevant SOP sections, formal risk assessment, required review, and milestone or implementation trace. |
+| `semantic_escalation` | Implementation evidence suggests semantic contract ambiguity, contradiction, or required design change. | Design finding, CR path, semantic trace, and artifact workflow gates. |
+| `recovery_or_milestone` | Resume detects inconsistent state, orphan diffs, stale/corrupt hot artifacts, or a milestone closes/reopens. | Recovery or milestone trace synthesized from compact events and referenced artifacts. |
+
+Mode classification is a control surface. A task may upgrade mode when evidence
+requires it, but the upgrade reason must be recorded. Ordinary L0/L1 tasks must
+not be upgraded merely to produce proof-of-work narration.
 
 ## Compact Control Layout
 
@@ -144,6 +186,33 @@ Subagents must not infer missing authority from previous chat history. If
 needed state is not in the dispatch, context pack, repo map, or referenced
 artifacts, the subagent must return `blocked`.
 
+## Subagent Dispatch Policy
+
+Subagents are not a default worker pool. The main orchestrator executes ordinary
+L0/L1 and `l2_lite` work serially unless a subagent has a concrete advantage.
+
+Use subagents when one of these is true:
+
+- large read-only localization would consume too much main-agent context;
+- an independent review or risk judgment is needed before L2/L3 integration;
+- two or more tasks have genuinely independent read/write scopes and can be
+  merged serially;
+- a writing worker has an explicit semantic slice, write scope, verification
+  object, rollback policy, and isolated workspace or equivalent write policy;
+- implementation evidence needs a semantic feedback or CR-drafting agent.
+
+Do not use subagents merely to show progress, produce routine traces, review
+ordinary L0/L1 edits, or answer a question the main agent must use immediately
+before it can continue. A subagent call without independent scope adds
+coordination overhead and should be avoided.
+
+For `compact_l0_l1`, `exploration_only`, and `l2_lite`, subagent evidence may
+be recorded as compact `events.jsonl` dispatch/result events. Full
+dispatch/result files are required only when the subagent writes code, the
+result becomes L2/L3 or semantic evidence, multiple subagents run in parallel,
+an external worktree/container is integrated, or a milestone/recovery trace
+needs explicit audit material.
+
 ## Role Responsibilities
 
 ### Implementation Orchestrator
@@ -179,8 +248,23 @@ A worker task must have:
 - rollback or retry route
 - stop conditions
 
-Task slicing should prefer L0/L1 worker tasks even when the milestone is L2/L3.
-The risk of the milestone remains at the orchestration layer.
+Task slicing is based on semantic or functional closure, not on the smallest
+source edit. A task should represent one explainable, verifiable, resumable
+capability slice. Helpers, schema fields, static probes, action-plan syncs,
+hash refreshes, compact events, and trace updates are substeps when they serve
+the same capability slice.
+
+A good implementation slice can touch several files when they share the same
+semantic goal, verification stack, risk level, and rollback decision. Split the
+slice only when the next step has a different semantic decision, verification
+stack, risk level, owner, workspace policy, rollback path, or review boundary.
+
+L2/L3 objectives should normally be represented as capability envelopes or
+milestone gates, then executed through a small number of semantic slices. Do
+not split a high-risk objective into many micro L0/L1 tasks merely to avoid the
+L2/L3 label. Preserve the L2/L3 envelope, use compact evidence for ordinary
+inner slices, and synthesize one milestone or high-risk trace at envelope
+closeout.
 
 ### Repo Map Manager
 
@@ -281,12 +365,14 @@ Risk has two layers:
 
 | Layer | Meaning | Owner |
 |---|---|---|
-| Worker task risk | Risk of one bounded code edit. Prefer L0/L1. | Risk Classifier Gate |
-| Milestone risk | Risk of the whole change set or semantic objective. May be L2/L3. | Implementation Orchestrator |
+| Worker task risk | Risk of one bounded semantic slice. Prefer L0/L1 or `l2_lite` where possible. | Risk Classifier Gate |
+| Milestone risk | Risk of the whole capability envelope or semantic objective. May be L2/L3. | Implementation Orchestrator |
 
-L2/L3 milestones should be decomposed into L0/L1 worker tasks whenever
-possible. Splitting tasks reduces worker context pressure; it does not erase
-milestone risk.
+L2/L3 milestones should be decomposed into a small number of semantic slices
+whenever possible. Splitting code work reduces context pressure; it does not
+erase milestone risk. The milestone or envelope keeps the L2/L3 evidence gate,
+while ordinary inner slices use compact evidence unless their own risk
+escalates.
 
 Evidence ownership:
 
@@ -302,6 +388,13 @@ not create a separate `IMPL-TRACE-*` or milestone-trace artifact for normal
 L0/L1 tasks unless a higher-risk rule is triggered. For L2/L3, the orchestrator
 generates milestone or semantic traces from the event log and referenced
 artifacts.
+
+For ordinary local work, Git commits or stable diff snapshots should be the
+primary evidence for changed files and diff summaries. Compact events should
+link the task to commit ids or diff snapshots, record verification and next
+action, and add only the minimum semantic metadata that Git cannot provide:
+functional impact, known exclusions, skipped verification, blockers, and route
+changes.
 
 Low-risk workers should spend time changing code and running verification, not
 writing audit logs.
@@ -406,11 +499,47 @@ Minimum backlog item:
   "attempt_id": "ATTEMPT-001 or null",
   "attempt_status": "created | dispatched | running | completed | failed | cancelled | timed_out | null",
   "integration_status": "not_integrated | integrated | rejected | rebase_required",
+  "capability_delta": {
+    "category": "code_behavior | verification | blocker_removed | workflow_maintenance | discovery_only",
+    "expected_system_effect": "short concrete effect or no_code reason"
+  },
+  "functional_impact": {
+    "summary": "one sentence completion effect",
+    "new_user_visible_or_system_behavior": true,
+    "no_code_reason": null
+  },
   "read_closure": ["paths or context ids"],
   "write_scope": ["paths"],
   "blockers": []
 }
 ```
+
+Every completed backlog item must record its functional impact. Valid
+completion categories are:
+
+- `code_behavior`: source, model, runtime, compiler, driver, or other system
+  behavior changed and verification passed;
+- `verification`: no production behavior changed, but a real regression,
+  probe, golden test, or executable check was added or strengthened;
+- `blocker_removed`: no code behavior changed, but a named blocker was removed
+  and the next bounded implementation task is now possible;
+- `workflow_maintenance`: process state only; useful when necessary, but not
+  counted as functional implementation progress;
+- `discovery_only`: read-only result; must produce a bounded next task,
+  semantic escalation, or blocker.
+
+Weak completion claims such as "updated trace", "refreshed backlog", or
+"localized files" are not sufficient for `done` unless they are classified as
+workflow maintenance or discovery and linked to the resulting next task,
+blocker, or escalation.
+
+No-code work is allowed only when it removes a real blocker, repairs workflow
+state, discovers required build/test facts, routes a semantic finding, or
+creates one executable next task. After two consecutive no-code backlog
+completions, the orchestrator must either select a code-changing or
+verification-strengthening slice, or record why no safe code slice exists. A
+third consecutive no-code completion requires a compact status event before the
+loop continues.
 
 Minimum progress summary in `INDEX.json`:
 
@@ -547,6 +676,41 @@ Minimum event shape:
 For L0/L1, events are the trace. For L2/L3, events feed milestone or semantic
 traces.
 
+Compact task completion events should prefer generated evidence pointers over
+agent-written prose. For code-changing work, the event should link to a commit
+or stable diff snapshot and record only the routing facts Git cannot provide:
+
+```json
+{
+  "type": "worker_result",
+  "payload": {
+    "process_mode": "compact_l0_l1",
+    "git": {
+      "repo": "repository id or path",
+      "commit": "abc1234 or null",
+      "diff_snapshot": "diff id when no commit exists",
+      "changed_files_source": "git show --name-only abc1234"
+    },
+    "verification": {
+      "command": "command or verification id",
+      "status": "passed | failed | skipped",
+      "summary": "short generated or copied result"
+    },
+    "functional_impact": {
+      "category": "code_behavior | verification | blocker_removed | workflow_maintenance | discovery_only",
+      "summary": "one sentence"
+    },
+    "known_exclusions": ["semantic contract unchanged"],
+    "next_action": "continue | revise_task | create_design_cr | stop"
+  }
+}
+```
+
+When a task spans multiple repositories, record one Git pointer per repository.
+If work cannot be committed, record a stable workspace snapshot or diff id and
+treat it as weaker evidence than a commit. Do not mix unrelated semantic slices
+into one commit if that commit will be used as compact trace evidence.
+
 Offset semantics:
 
 - `offset` is the byte offset at the start of this event line in
@@ -632,6 +796,35 @@ Replay rules:
   discarded by an approved cleanup action recorded as `orphan_patch_discarded`;
 - checkpoint hashes must match reconstructed snapshots before the loop resumes
   from that checkpoint.
+
+## Hot Artifact Compaction
+
+`backlog.json` and `events.jsonl` are hot recovery files. They should stay
+small enough for context recovery and routine bootstrap reads. Long-term
+history must be archived, not silently discarded.
+
+Compaction should be considered when:
+
+- `backlog.json` or `events.jsonl` reaches about 1 MB;
+- roughly 25 completed tasks have accumulated since the last compaction;
+- context recovery spends noticeable time scanning old task history;
+- a milestone closeout can summarize older compact events.
+
+Compaction rules:
+
+- archive old backlog entries and event ranges under an implementation archive
+  directory;
+- write a manifest with source path, archived range, retained range, counts,
+  byte sizes, SHA-256 hashes, and checkpoint boundary;
+- keep recent backlog items and recent events in hot files, plus archive
+  pointers sufficient for audit and replay expansion;
+- preserve event sequence and offset semantics for the retained hot file;
+- add a compact `checkpoint` or `progress_updated` event after compaction;
+- classify compaction as `workflow_maintenance`, not functional progress.
+
+Default resume reads hot files only. Archive expansion is reserved for audit,
+conflict recovery, stale or missing evidence, milestone review, or explicit
+user request.
 
 ## Map Freshness Policy
 
@@ -722,16 +915,26 @@ conditions occurs:
 
 On resume:
 
-1. Read `output/current/INDEX.json`.
-2. Read implementation `INDEX.json` or compact layout `INDEX.json`.
-3. Load `backlog.json` and verify its hash against the latest checkpoint.
-4. Replay `events.jsonl` from the last known valid checkpoint.
+1. Read the local bootstrap (`AGENTS.md`, `CODEX_MUST_READ.md`, or equivalent)
+   and process policy if present.
+2. Read `current_task.json`, `backlog.json`, the tail of `events.jsonl`, and
+   repository status.
+3. Read `output/current/INDEX.json` and implementation `INDEX.json` only when
+   the bootstrap or current task requires authority pointers, hashes, milestone
+   state, or recovery checks.
+4. Replay `events.jsonl` from the last known valid checkpoint when recovery,
+   stale progress, orphan diffs, or inconsistent hot artifacts are detected.
 5. Recompute current backlog, current task, map freshness, in-flight attempts,
-   progress summary, and risk state.
-6. Check workspace diff against the latest integration event.
-7. Route in-flight attempts using the attempt policy.
-8. Persist corrected progress if the stored summary was stale.
-9. Continue from the next ready task or route the detected inconsistency.
+   progress summary, and risk state as needed for task selection.
+6. Check workspace diff against the latest integration event or compact Git
+   pointer before selecting a new task.
+7. Classify the next task into a process mode.
+8. Read full SOP sections only when the process mode, bootstrap trigger, or
+   recovery condition requires them.
+9. Route in-flight attempts using the attempt policy.
+10. Persist corrected progress if the stored summary was stale.
+11. Continue from the next ready semantic slice or route the detected
+    inconsistency.
 
 ## Acceptance Criteria
 
@@ -739,11 +942,25 @@ The autonomous implementation loop is acceptable only if:
 
 - semantic artifacts are the only source of semantic truth;
 - backlog and task status can be reconstructed from durable artifacts;
-- worker tasks are bounded and normally L0/L1;
+- worker tasks are bounded semantic slices and normally L0/L1 or `l2_lite`;
 - milestone L2/L3 risk is owned by the orchestrator, not the worker;
+- L2/L3 capability envelopes are preserved even when inner implementation
+  slices use compact evidence;
+- bootstrap files are sufficient for ordinary resume without rereading the full
+  SOP stack;
+- each selected task has an explicit process mode or equivalent compact
+  classification;
+- ordinary L0/L1 tasks use compact events and Git/diff pointers instead of
+  full traces unless a heavy-artifact trigger fires;
+- completed backlog items record functional impact or a no-code category;
+- no-code streaks are bounded or explicitly justified;
 - subagents are launched from role specs and dispatch packets;
 - subagent hidden context is never authority;
+- subagents are used only when they materially reduce risk, latency, or context
+  pressure, or when independent scopes permit useful parallelism;
 - ordinary worker results are compact;
+- hot backlog and event files can be compacted without losing archive,
+  checkpoint, hash, or replay information;
 - map invalidation exists for every integrated patch;
 - design findings route through CRs before semantic authority changes;
 - the loop can pause and resume without losing state.

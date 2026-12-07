@@ -34,6 +34,10 @@ from .experiment_modes import (
     execute_bound_experiment_mode,
 )
 from .experiment_results import load_experiment_result_bundle
+from .evaluator_feedback import (
+    classify_official_evaluator_feedback,
+    validate_evaluator_feedback_policy,
+)
 from .phase3_pilot import (
     Phase3PilotError,
     admit_phase3_live_launch,
@@ -800,6 +804,10 @@ class Phase3ProductionExecutor:
             if isinstance(protocol, dict)
             else None
         )
+        evaluator_feedback_policy = classify_official_evaluator_feedback(
+            score,
+            failure_class=failure_class,
+        )
         return {
             "entry_id": entry["entry_id"],
             "terminal_status": (
@@ -839,6 +847,7 @@ class Phase3ProductionExecutor:
                 if score is None
                 else copy.deepcopy(score)
             ),
+            "evaluator_feedback_policy": evaluator_feedback_policy,
             "mode_result_bundle_sha256": canonical_json_sha256(sealed),
         } | (
             {
@@ -1450,6 +1459,23 @@ def _validate_terminal_result(result, entry):
         | {"resource_limit_exhausted", "evaluator_failure"}
     ):
         raise Phase3PilotRunnerError("pilot failure classification is invalid")
+    feedback_policy = value.get("evaluator_feedback_policy")
+    if feedback_policy is not None:
+        try:
+            feedback_policy = validate_evaluator_feedback_policy(
+                feedback_policy
+            )
+        except ValueError as exc:
+            raise Phase3PilotRunnerError(
+                f"pilot evaluator feedback policy is invalid: {exc}"
+            ) from exc
+        if score.get("resolved") is False and score.get("reason") is None and (
+            feedback_policy["classification"] != "hidden_aggregate_failure"
+            or feedback_policy["model_repair_allowed"]
+        ):
+            raise Phase3PilotRunnerError(
+                "unresolved official score cannot authorize model repair"
+            )
     if failure_class in _EVALUATOR_REJECTIONS and (
         value["terminal_status"] != "failed"
         or score

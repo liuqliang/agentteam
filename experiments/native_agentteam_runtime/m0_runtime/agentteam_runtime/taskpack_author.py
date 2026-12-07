@@ -7,6 +7,8 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
+from .work_units import WORK_UNIT_PROMPT
+
 from .independent_review import (
     CANONICAL_REVIEWER_ROLE,
     REVIEWER_ROLE_ALIASES,
@@ -23,17 +25,22 @@ from .repo_grounding import build_repo_grounding
 from .repo_map import build_repository_map
 from .taskpack import (
     BROAD_FRAMEWORK_REQUIRED_DELIVERABLES,
+    DEFAULT_CODEX_RUNTIME_TIMEOUT_SECONDS,
     DEFAULT_INDEPENDENT_REVIEW_MODE,
     DEFAULT_WORKER_ROLE,
     OPTIMIZATION_CODE_WORK_TYPES,
     REPO_MAP_HANDOFF_PATH,
     REPO_MAP_ROLE,
     TASKPACK_SEMANTIC_CONTRACT_VERSION,
+    TASKPACK_TASK_GRAPH_SCHEMA_VERSION,
     TaskpackValidationError,
     auto_materialize_semantic_taskpack,
     classify_goal_kind,
     _default_goal_alignment,
     _default_required_deliverables,
+    _default_semantic_authority,
+    _default_task_objective,
+    _default_task_requirement_binding,
     _default_work_type,
     _canonical_taskpack_verification_command,
     _is_broad_framework_goal,
@@ -44,6 +51,7 @@ from .taskpack import (
     _write_scope_is_document_only,
     draft_deterministic_taskpack_skeleton,
     draft_taskpack_files,
+    load_taskpack,
     validate_taskpack,
 )
 
@@ -60,6 +68,17 @@ INDEPENDENT_REVIEW_STRUCTURAL_BLOCKER = (
     "isolated_integration_and_controller_verification_required"
 )
 INDEPENDENT_REVIEW_WRITE_SCOPE = ".agentteam/generated/"
+TASK_GRAPH_AUTHOR_PROMPT = (
+    "New backlogs explicitly declare task_graph_schema_version='task_graph.v2' and a requirement_delivery list, empty for unassigned delivery. Never silently migrate a frozen legacy v1 backlog.",
+    "An initial graph may be a partial plan: execute currently authorized bounded work and leave future delivery unassigned. Do not invent unknown future task IDs or implementation details to fill coverage.",
+    "requirement_ids express relevance, and acceptance_bindings bind each task's own acceptance_criteria to those requirements. Every task, including mapping, review and clarification, needs these fields and a work_unit_id.",
+    "requirement_delivery entries have exactly requirement_id, task_ids (a non-empty unique list), and rationale. Requirement IDs are unique across entries. Every referenced task must exist, relate to that requirement and bind its task-level acceptance to it.",
+    "Multiple task_ids are conjunctive: ALL jointly own delivery, never any one alternative. Ownership is a planning claim, not acceptance or evidence that the whole requirement is satisfied.",
+    "Repository mapping for an implementation goal is supporting relevance, not full delivery. Do not put MAP in requirement_delivery merely because it reads every requirement. A complete repository audit can be delivery when that is the authorized goal; do not infer delivery from roles.",
+    "No forced map/code/test role pipeline: keep reading, changes and focused tests together unless independence, permissions, useful parallelism or evidenced size justify splitting. Keep existing L2 handoff and risk review policies; reuse reliable grounding without inventing dependencies or lowering risk to pass validation.",
+    "Verified existing behavior is a valid no-op delivery: provide requirement-specific evidence on the actual code state without manufacturing a diff. A worker exit code or patch application alone is not acceptance; final integrated-candidate verification and applicable gates still apply.",
+    "Unassigned delivery is not an authorization gap. Preserve semantic_gaps and valid resolution references; open semantic gaps still prevent freezing mixed implementation bundles under the existing global rule.",
+)
 
 
 def draft_taskpack_from_goal(
@@ -78,7 +97,7 @@ def draft_taskpack_from_goal(
     systemd_runner_factory=None,
 ):
     if author_runtime == "fake":
-        return draft_taskpack_files(
+        result = draft_taskpack_files(
             project_root=project_root,
             goal=goal,
             draft_root=draft_root,
@@ -89,6 +108,20 @@ def draft_taskpack_from_goal(
             verification_profile=verification_profile,
             codex_timeout_seconds=codex_timeout_seconds,
         )
+        backlog_path = Path(result["taskpack_dir"]) / "backlog.json"
+        backlog = _read_json(backlog_path)
+        synthetic_task_id = f"TASK-{result['taskpack_id'].upper().replace('-', '_')}-001"
+        # The fake route declares its own fixture, never repository delivery semantics.
+        backlog["requirement_delivery"] = [{
+            "requirement_id": "REQ-001",
+            "task_ids": [synthetic_task_id],
+            "rationale": (
+                "Synthetic fake-author fixture: this generated task represents goal delivery "
+                "for runtime exercises, not repository semantic inference or acceptance evidence."
+            ),
+        }]
+        _write_json(backlog_path, backlog)
+        return result
     if author_runtime == "deterministic":
         return _draft_with_deterministic_author(
             project_root=project_root,
@@ -702,7 +735,7 @@ def _draft_with_codex(
     _verify_required_taskpack_files(taskpack_dir)
     _canonicalize_codex_taskpack_files(taskpack_dir)
     _apply_verification_profile_to_taskpack(taskpack_dir, verification_profile)
-    validate_taskpack(taskpack_dir)
+    _validate_new_codex_taskpack(taskpack_dir)
     return {
         "taskpack_dir": str(taskpack_dir),
         "taskpack_id": taskpack_id,
@@ -1246,7 +1279,7 @@ def _salvage_timed_out_codex_taskpack(*, taskpack_dir, verification_profile=None
         _verify_required_taskpack_files(taskpack_dir)
         _canonicalize_codex_taskpack_files(taskpack_dir)
         _apply_verification_profile_to_taskpack(taskpack_dir, verification_profile)
-        validation = validate_taskpack(taskpack_dir)
+        validation = _validate_new_codex_taskpack(taskpack_dir)
     except Exception as exc:
         return {
             "accepted": False,
@@ -1364,6 +1397,8 @@ def _write_author_template_bundle(
         items.append(
             {
                 "task_id": repo_map_task_id,
+                "milestone_id": "TASKPACK-M0",
+                **_default_task_requirement_binding(repo_map_task_id, repository_mapping=True),
                 "objective": "map_repository_and_write_repo_map_handoff",
                 "goal_alignment": _default_goal_alignment(goal),
                 "work_type": "repository_mapping",
@@ -1374,7 +1409,7 @@ def _write_author_template_bundle(
                     "verification_candidates",
                     "implementation_risks",
                 ],
-                "read_scope": ["replace_with_narrow_read_scope"],
+                "read_scope": ["."],
                 "write_scope": [".agentteam/generated/"],
                 "expected_output_artifacts": [REPO_MAP_HANDOFF_PATH],
                 "required_role": REPO_MAP_ROLE,
@@ -1399,12 +1434,14 @@ def _write_author_template_bundle(
     items.append(
         {
             "task_id": task_id,
-            "objective": "replace_with_bounded_executable_objective",
+            "milestone_id": "TASKPACK-M0",
+            **_default_task_requirement_binding(task_id),
+            "objective": _default_task_objective(goal, goal_kind),
             "goal_alignment": _default_goal_alignment(goal),
             "work_type": _default_work_type(goal_kind),
             "required_deliverables": implementation_deliverables,
-            "read_scope": ["replace_with_narrow_read_scope"],
-            "write_scope": ["replace_with_narrow_write_scope"],
+            "read_scope": ["."],
+            "write_scope": [".agentteam/generated/"],
             "required_role": DEFAULT_WORKER_ROLE,
             "input_artifacts": [REPO_MAP_HANDOFF_PATH] if role_routed else [],
             "backlog_status": "ready",
@@ -1425,16 +1462,18 @@ def _write_author_template_bundle(
             "goal": goal,
             "original_goal": goal,
             "goal_kind": goal_kind,
+            "semantic_authority": _default_semantic_authority(goal),
             "runtime": {
                 "default_backend": "codex",
                 "codex": {
                     "sandbox": "workspace-write",
-                    "timeout_seconds": "replace_with_codex_timeout_seconds",
+                    "timeout_seconds": DEFAULT_CODEX_RUNTIME_TIMEOUT_SECONDS,
                 },
             },
             "policy": {
                 "allow_merge": False,
                 "operator_review_required": True,
+                "independent_review_mode": DEFAULT_INDEPENDENT_REVIEW_MODE,
             },
             "files": {
                 "agent_pool": "agent_pool.json",
@@ -1449,6 +1488,8 @@ def _write_author_template_bundle(
         },
         "backlog.json": {
             "backlog_id": f"BL-{taskpack_id}",
+            "task_graph_schema_version": TASKPACK_TASK_GRAPH_SCHEMA_VERSION,
+            "requirement_delivery": [],
             "items": items,
         },
         "verification.json": {
@@ -1462,8 +1503,11 @@ def _write_author_template_bundle(
         },
         "README.md": (
             "# Taskpack draft\n\n"
-            "Replace this template with a concise summary of the taskpack goal, "
-            "scopes, and verification command.\n"
+            f"Goal: {goal}\n\n"
+            "Initial bounded planning scaffold. Delivery remains unassigned. "
+            "Reads the repository; writes only .agentteam/generated/ until the "
+            "Author supplies grounded task scopes.\n\n"
+            f"Verification: {json.dumps(verification_command)}\n"
         ),
     }
     path = author_context_dir / "required_file_templates.json"
@@ -1474,10 +1518,62 @@ def _write_author_template_bundle(
             "taskpack_id": taskpack_id,
             "required_files": list(REQUIRED_TASKPACK_FILES),
             "instruction": (
-                "Use these templates as structural scaffolds only; replace placeholder "
-                "values with task-specific content before writing files into taskpack_dir."
+                "Use these valid partial-plan scaffolds; refine objectives, requirements, "
+                "acceptance, scopes and delivery ownership from inspected evidence before "
+                "production. The template contains no semantic repository map or acceptance evidence."
             ),
             "repo_grounding_context": _compact_repo_grounding_context(repo_grounding),
+            "contract_examples": {
+                "task_graph_rules": list(TASK_GRAPH_AUTHOR_PROMPT),
+                "partial_plan": {
+                    "task_graph_schema_version": TASKPACK_TASK_GRAPH_SCHEMA_VERSION,
+                    "requirement_delivery": [],
+                },
+                "delivery_ownership": {
+                    "task_graph_schema_version": TASKPACK_TASK_GRAPH_SCHEMA_VERSION,
+                    "requirement_delivery": [{
+                        "requirement_id": "REQ-001",
+                        "task_ids": [task_id],
+                        "rationale": "Use only after confirming this task owns the full requested behavior and focused evidence; goal acceptance remains separate.",
+                    }],
+                },
+                "semantic_authority_location": "taskpack.yaml",
+                "semantic_authority": {
+                    "schema_version": "taskpack_semantic_authority.v1",
+                    "requirements": [
+                        {
+                            "requirement_id": "REQ-001",
+                            "statement": "replace_with_requirement_statement",
+                            "source_refs": ["replace_with_source_reference"],
+                        }
+                    ],
+                    "semantic_gaps": [
+                        {
+                            "gap_id": "GAP-001",
+                            "statement": "replace_with_gap_statement",
+                            "status": "open",
+                            "resolution_evidence": [],
+                        }
+                    ],
+                },
+                "phased_verification": {
+                    "verification_schema_version": "taskpack_verification.v2",
+                    "task_delta": {"command": verification_command},
+                    "final_candidate": {"command": verification_command},
+                },
+                "task_requirement_binding": {
+                    "requirement_ids": ["REQ-001"],
+                    "acceptance_criteria": [
+                        "replace_with_measurable_acceptance_criterion"
+                    ],
+                    "acceptance_bindings": [
+                        {
+                            "criterion": "replace_with_measurable_acceptance_criterion",
+                            "requirement_ids": ["REQ-001"],
+                        }
+                    ],
+                },
+            },
             "templates": templates,
         },
     )
@@ -1573,6 +1669,8 @@ def _author_prompt(
     authoritative_verification_profile = bool(verification_profile)
     lines = [
         "You are the AgentTeam taskpack author.",
+        *WORK_UNIT_PROMPT,
+        *TASK_GRAPH_AUTHOR_PROMPT,
         "",
         "Author a draft taskpack for this goal:",
         goal,
@@ -1651,8 +1749,17 @@ def _author_prompt(
             "when the operator explicitly requests independent review of one small task"
         ),
         "- taskpack.files maps agent_pool, backlog, and verification to the JSON filenames above",
-        "- agent_pool contains at least one idle agent with role implementation_worker",
-        "- backlog.items contains at least one ready item with required_role implementation_worker",
+        (
+            "- implementation and optimization taskpacks contain at least one idle agent and one "
+            "ready executable item with role implementation_worker; a read-only semantic "
+            "architecture preflight may instead contain only semantic_architecture_agent tasks"
+        ),
+        (
+            "- route requirements clarification, semantic authority resolution, and read-only "
+            "semantic architecture preflight work to semantic_architecture_agent, not "
+            "implementation_worker; use goal_kind audit and restrict writes to explicit generated "
+            "evidence artifacts"
+        ),
         (
             "- every backlog item must include a non-empty milestone_id; a milestone reviewer and "
             "all implementation_worker or repair_worker tasks it directly reviews must use the "
@@ -1774,16 +1881,49 @@ def _author_prompt(
             "by a cross-layer API change, such as CLI, repository, stage/core, and focused tests"
         ),
         "- backlog item write_scope is a narrow repository-relative string array; never use repository root",
-        "- verification.command is a non-empty string array using an allowed executable such as python3",
-        "- if the project verification profile has correctness.command, use it as verification.command",
         (
-            "- verification.command is controller-owned after isolated integration; "
+            "- for one isolated implementation task, legacy verification.command remains valid; "
+            "for multiple code tasks or milestone review, use taskpack_verification.v2 with "
+            "verification.task_delta.command and verification.final_candidate.command"
+        ),
+        (
+            "- task_delta must check the newly integrated task without requiring unfinished sibling "
+            "requirements; final_candidate must check the complete integrated candidate once"
+        ),
+        (
+            "- when tasks need different focused checks, set each backlog item's "
+            "task_delta_verification_command; otherwise verification.task_delta.command is the fallback"
+        ),
+        (
+            "- if the project verification profile has correctness.command, use it as the full "
+            "final_candidate command; do not mechanically reuse a broad release command as task_delta"
+        ),
+        (
+            "- task_graph.v2 (independently of verification version) requires semantic_authority with requirement IDs, source_refs, "
+            "semantic_gaps, and per-task requirement_ids plus acceptance_bindings"
+        ),
+        (
+            "- semantic_authority belongs in taskpack.yaml at taskpack.semantic_authority; never put "
+            "semantic_authority, task bindings, or a tasks object in verification.json"
+        ),
+        (
+            "- required_file_templates.json contract_examples contains the exact v2 object shapes; "
+            "acceptance_bindings is an array of objects whose criterion exactly matches one "
+            "acceptance_criteria string"
+        ),
+        (
+            "- never mark a semantic gap resolved without resolution_evidence and resolved_by_role; "
+            "ordinary implementation taskpacks cannot be frozen while semantic gaps remain open"
+        ),
+        (
+            "- verification.command is controller-owned in v1; task_delta verification is "
+            "controller-owned in v2 after isolated integration; "
             "do not instruct implementation workers to duplicate the frozen full command"
         ),
         (
             "- implementation tasks should request focused implementation checks and "
             "new regression commands through verification_additions; the controller "
-            "replays those additions and the frozen taskpack verification"
+            "replays those additions and the frozen task_delta verification"
         ),
         "- copy any project performance command and metrics into verification.performance",
         "- README.md briefly summarizes the taskpack goal, scopes, and verification command",
@@ -2025,6 +2165,9 @@ def _canonicalize_risk_target_repo_map_routing(
         return
     if not isinstance(agent_pool, dict) or not isinstance(backlog, dict):
         return
+    if backlog.get("task_graph_schema_version") == TASKPACK_TASK_GRAPH_SCHEMA_VERSION:
+        # V2 topology is an explicit Author claim, not a normalizer-generated plan.
+        return
     items = backlog.get("items")
     if not isinstance(items, list):
         return
@@ -2175,6 +2318,8 @@ def _canonicalize_independent_review_routing(
 ):
     if not isinstance(agent_pool, dict) or not isinstance(backlog, dict):
         return
+    if backlog.get("task_graph_schema_version") == TASKPACK_TASK_GRAPH_SCHEMA_VERSION:
+        return
     items = backlog.get("items")
     if not isinstance(items, list):
         return
@@ -2317,6 +2462,8 @@ def _ensure_canonical_reviewer_agent(agent_pool):
 def _canonicalize_existing_directory_output_artifacts(backlog, project_root):
     if not isinstance(backlog, dict) or not project_root:
         return
+    if backlog.get("task_graph_schema_version") == TASKPACK_TASK_GRAPH_SCHEMA_VERSION:
+        return
     try:
         root = Path(project_root).resolve()
     except (OSError, RuntimeError, TypeError):
@@ -2404,6 +2551,17 @@ def _verify_required_taskpack_files(taskpack_dir):
         raise TaskpackValidationError(
             f"codex taskpack author left unexpected taskpack artifacts: {', '.join(unexpected)}"
         )
+    backlog = _read_json(taskpack_dir / "backlog.json")
+    if not isinstance(backlog, dict) or backlog.get("task_graph_schema_version") != TASKPACK_TASK_GRAPH_SCHEMA_VERSION:
+        raise TaskpackValidationError("new codex-authored backlogs must explicitly declare task_graph.v2")
+
+
+def _validate_new_codex_taskpack(taskpack_dir):
+    # Re-read the declared companion after normalization; legacy loading stays separate.
+    backlog = load_taskpack(taskpack_dir)["backlog"]
+    if not isinstance(backlog, dict) or backlog.get("task_graph_schema_version") != TASKPACK_TASK_GRAPH_SCHEMA_VERSION:
+        raise TaskpackValidationError("new codex-authored backlogs must explicitly declare task_graph.v2")
+    return validate_taskpack(taskpack_dir)
 
 
 def _canonicalize_codex_taskpack_files(taskpack_dir):
@@ -2411,6 +2569,8 @@ def _canonicalize_codex_taskpack_files(taskpack_dir):
     taskpack = _read_json(taskpack_dir / "taskpack.yaml")
     if isinstance(taskpack, dict):
         taskpack = _unwrap_nested_taskpack_object(taskpack)
+        if taskpack.get("status") == "frozen":
+            raise TaskpackValidationError("cannot canonicalize a frozen taskpack")
     if isinstance(taskpack, dict):
         # Provenance belongs to this trusted authoring route, not to model output.
         taskpack["authoring_mode"] = "direct_draft"
@@ -2464,7 +2624,12 @@ def _canonicalize_codex_taskpack_files(taskpack_dir):
 
     backlog_path = taskpack_dir / files.get("backlog", "backlog.json")
     backlog = _read_json(backlog_path)
-    if isinstance(backlog, dict) and isinstance(backlog.get("items"), list):
+    # V2 task semantics, artifacts and graph edges are authored, not repairable defaults.
+    if (
+        isinstance(backlog, dict)
+        and isinstance(backlog.get("items"), list)
+        and backlog.get("task_graph_schema_version") != TASKPACK_TASK_GRAPH_SCHEMA_VERSION
+    ):
         quality_gate_goal = (
             goal_kind == "optimization"
             or _is_long_running_followup_goal(effective_goal)
@@ -2499,7 +2664,14 @@ def _canonicalize_codex_taskpack_files(taskpack_dir):
                 item["required_deliverables"] = _default_required_deliverables(
                     taskpack_data.get("original_goal") or taskpack_data.get("goal") or item.get("objective")
                 )
-            elif quality_gate_goal and isinstance(item.get("required_deliverables"), list):
+            elif (
+                quality_gate_goal
+                and isinstance(item.get("required_deliverables"), list)
+                and (
+                    backlog.get("task_graph_schema_version") != TASKPACK_TASK_GRAPH_SCHEMA_VERSION
+                    or _is_implementation_worker_item(item)
+                )
+            ):
                 for deliverable in _default_required_deliverables(effective_goal):
                     if deliverable not in item["required_deliverables"]:
                         item["required_deliverables"].append(deliverable)
@@ -2541,11 +2713,28 @@ def _canonicalize_codex_taskpack_files(taskpack_dir):
         verification_unwrapped = unwrapped != verification
         verification = unwrapped
     if isinstance(verification, dict):
-        command = verification.get("command")
         project_root = taskpack_data.get("project_root")
-        canonical_command = _canonical_verification_command(command, project_root)
-        if canonical_command != command or verification_unwrapped:
-            verification["command"] = canonical_command
+        changed = verification_unwrapped
+        if verification.get("verification_schema_version") == "taskpack_verification.v2":
+            for phase_name in ("task_delta", "final_candidate"):
+                phase = verification.get(phase_name)
+                if not isinstance(phase, dict):
+                    continue
+                command = phase.get("command")
+                canonical_command = _canonical_verification_command(
+                    command,
+                    project_root,
+                )
+                if canonical_command != command:
+                    phase["command"] = canonical_command
+                    changed = True
+        else:
+            command = verification.get("command")
+            canonical_command = _canonical_verification_command(command, project_root)
+            if canonical_command != command:
+                verification["command"] = canonical_command
+                changed = True
+        if changed:
             _write_json(verification_path, verification)
 
 
@@ -2582,7 +2771,12 @@ def _apply_verification_profile_to_taskpack(taskpack_dir, verification_profile):
     if not isinstance(verification, dict):
         return
     verification["verification_profile"] = profile
-    verification["command"] = profile["correctness"]["command"]
+    if verification.get("verification_schema_version") == "taskpack_verification.v2":
+        final_candidate = verification.get("final_candidate")
+        if isinstance(final_candidate, dict):
+            final_candidate["command"] = profile["correctness"]["command"]
+    else:
+        verification["command"] = profile["correctness"]["command"]
     performance = profile.get("performance") if isinstance(profile.get("performance"), dict) else {}
     if performance.get("command") or performance.get("metrics"):
         verification["performance"] = performance

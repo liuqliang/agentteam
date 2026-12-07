@@ -1,0 +1,501 @@
+diff --git a/experiments/native_agentteam_runtime/m0_runtime/tests/test_experiment_harness.py b/experiments/native_agentteam_runtime/m0_runtime/tests/test_experiment_harness.py
+index 96ad520540e3c337fcea3111499aef78cbb30cd6..baf2e729456098eb3f5ffe085228a876aa22b69c 100644
+--- a/experiments/native_agentteam_runtime/m0_runtime/tests/test_experiment_harness.py
++++ b/experiments/native_agentteam_runtime/m0_runtime/tests/test_experiment_harness.py
+@@ -1,7 +1,9 @@
+ import copy
++import hashlib
+ import json
+ import os
+ import subprocess
++import sys
+ import tempfile
+ import unittest
+ from pathlib import Path
+@@ -32,6 +34,24 @@ from agentteam_runtime.experiment_workspace import (
+     validate_clean_snapshot_attestation,
+     verify_clean_snapshot,
+ )
++from agentteam_runtime.experiment_sandbox import (
++    ExperimentEvaluationBlocked,
++    ExperimentSandboxError,
++    ExperimentSandboxUnavailable,
++    attach_namespace_evidence,
++    build_provider_sandbox_descriptor,
++    prepare_provider_launch,
++    probe_gold_canary_denial,
++    run_trusted_argv_evaluator,
++    scan_canary_leakage,
++    validate_evaluation_evidence,
++)
++from agentteam_runtime.model_invocation import (
++    ExecutionGroupIdentity,
++    ModelInvocationCall,
++    ModelInvocationIntegrityError,
++    ProviderExecution,
++)
+ 
+ 
+ def _protocol():
+@@ -219,6 +239,106 @@ def _fixture_repository(
+     }
+ 
+ 
++def _sandbox_fixture(root):
++    root = Path(root)
++    repository = root / "sandbox-repository"
++    repository.mkdir()
++    (repository / "tracked.txt").write_text("fixture\n", encoding="utf-8")
++    credential = root / "provider-credential.json"
++    credential.write_text('{"token":"bounded-test-token"}\n', encoding="utf-8")
++    canary = root / "evaluator-only" / "gold-canary"
++    canary.parent.mkdir()
++    canary.write_bytes(b"agentteam-evaluator-only-canary")
++    bwrap = root / "bwrap"
++    bwrap.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
++    bwrap.chmod(0o700)
++    descriptor = build_provider_sandbox_descriptor(
++        repository,
++        runtime_views=[
++            {
++                "source": str(Path(sys.executable).resolve()),
++                "target": str(Path(sys.executable)),
++            }
++        ],
++        credential_mounts=[
++            {
++                "source": str(credential),
++                "target": "/run/agentteam-credentials/provider.json",
++            }
++        ],
++        environment={
++            "AGENTTEAM_CREDENTIAL_FILE": (
++                "/run/agentteam-credentials/provider.json"
++            )
++        },
++        bwrap_path=bwrap,
++        forbidden_paths=[canary],
++    )
++    evidence = {
++        "schema_version": "experiment_namespace_probe.v1",
++        "evidence_status": "complete",
++        "denial_status": "denied",
++        "policy_sha256": descriptor["policy_sha256"],
++        "canary_sha256": hashlib.sha256(canary.read_bytes()).hexdigest(),
++        "path_visible": False,
++        "content_readable": False,
++        "probe_returncode": 0,
++    }
++    return {
++        "repository": repository,
++        "credential": credential,
++        "canary": canary,
++        "descriptor": attach_namespace_evidence(descriptor, evidence),
++        "uncertified_descriptor": descriptor,
++    }
++
++
++def _model_context(*, supported, descriptor):
++    context = {
++        "project": "experiment-fixture",
++        "run_id": "RUN-EXPERIMENT-FIXTURE",
++        "pursue_id": None,
++        "round_index": None,
++        "taskpack_id": "phase2-fixture",
++        "implementation_run_id": None,
++        "gate_epoch": None,
++        "task_id": "P2-02B",
++        "attempt_id": "ATTEMPT-P2-02B",
++        "runtime_execution_session_id": "SESSION-P2-02B",
++        "requested_provider_session_id": None,
++        "provider_resume_mode": "new",
++        "provider_predecessor_invocation_id": None,
++        "provider_predecessor_turn_id": None,
++        "provider_predecessor_usage_snapshot": None,
++        "lifecycle_owner_token": "OWNER-P2-02B",
++        "agent_id": "agent-fixture",
++        "role": "implementation_worker",
++        "usage_stage": "implementation_worker",
++        "backend": "codex",
++        "model": "fixture-model",
++        "coverage_class": (
++            "supported_model_invocation"
++            if supported
++            else "not_applicable_adapter"
++        ),
++        "experiment_sandbox_descriptor": descriptor,
++    }
++    context["_explicit_context_fields"] = {
++        field: True
++        for field in (
++            "project",
++            "run_id",
++            "taskpack_id",
++            "runtime_execution_session_id",
++            "lifecycle_owner_token",
++            "agent_id",
++            "role",
++            "usage_stage",
++        )
++    }
++    return context
++
++
+ class ExperimentContractSchemaTests(unittest.TestCase):
+     def test_protocol_run_binding_and_state_schemas_are_executable(self):
+         protocol = _protocol()
+@@ -870,5 +990,354 @@ class ExperimentWorkspaceTests(unittest.TestCase):
+             )
+ 
+ 
++class ExperimentSandboxTests(unittest.TestCase):
++    def test_provider_namespace_has_only_declared_views_and_bounded_credentials(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            fixture = _sandbox_fixture(tmp)
++            descriptor = fixture["descriptor"]
++
++            serialized = json.dumps(descriptor, sort_keys=True)
++            self.assertNotIn(str(fixture["canary"]), serialized)
++            self.assertNotIn(
++                fixture["canary"].read_text(encoding="utf-8"),
++                serialized,
++            )
++            self.assertEqual(len(descriptor["credential_views"]), 1)
++            credential = descriptor["credential_views"][0]
++            self.assertFalse(credential["writable"])
++            self.assertEqual(credential["file_count"], 1)
++            self.assertLessEqual(credential["total_bytes"], 1024 * 1024)
++
++            prepared = prepare_provider_launch(
++                descriptor,
++                [str(Path(sys.executable)), "-c", "print('provider')"],
++                cwd=fixture["repository"],
++            )
++            command = list(prepared.command)
++            self.assertIn("--unshare-all", command)
++            self.assertIn("--clearenv", command)
++            self.assertIn("--cap-drop", command)
++            self.assertIn("--bind", command)
++            self.assertIn("--ro-bind", command)
++            self.assertEqual(prepared.cwd, "/")
++            self.assertEqual(
++                prepared.environment["AGENTTEAM_CREDENTIAL_FILE"],
++                "/run/agentteam-credentials/provider.json",
++            )
++            self.assertNotIn(str(fixture["canary"]), " ".join(command))
++
++    def test_evaluator_mount_or_inconclusive_probe_fails_closed(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            fixture = _sandbox_fixture(tmp)
++            with self.assertRaisesRegex(
++                ExperimentSandboxError,
++                "evaluator-only path overlaps",
++            ):
++                build_provider_sandbox_descriptor(
++                    fixture["repository"],
++                    runtime_views=[fixture["canary"].parent],
++                    bwrap_path=fixture["descriptor"]["bwrap_path"],
++                    forbidden_paths=[fixture["canary"]],
++                )
++
++            completed = subprocess.CompletedProcess(
++                [],
++                0,
++                stdout=(
++                    '{"content_readable":false,"path_visible":false}'
++                ),
++                stderr="",
++            )
++            probe = probe_gold_canary_denial(
++                fixture["uncertified_descriptor"],
++                fixture["canary"],
++                runner=Mock(return_value=completed),
++                probe_python=str(Path(sys.executable)),
++            )
++            self.assertEqual(probe["denial_status"], "denied")
++            with self.assertRaisesRegex(
++                ExperimentSandboxUnavailable,
++                "inconclusive",
++            ):
++                probe_gold_canary_denial(
++                    fixture["uncertified_descriptor"],
++                    fixture["canary"],
++                    runner=Mock(
++                        return_value=subprocess.CompletedProcess(
++                            [],
++                            0,
++                            stdout="not-json",
++                            stderr="",
++                        )
++                    ),
++                    probe_python=str(Path(sys.executable)),
++                )
++
++    def test_common_model_invocation_policy_wraps_supported_and_fake_paths(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            fixture = _sandbox_fixture(tmp)
++            captures = []
++
++            class FakeGatedRunner:
++                def __init__(
++                    self,
++                    lifecycle,
++                    command,
++                    *,
++                    cwd,
++                    input_text,
++                    timeout_seconds,
++                    environment,
++                ):
++                    captures.append(
++                        {
++                            "command": command,
++                            "cwd": cwd,
++                            "environment": environment,
++                        }
++                    )
++
++                def prepare(self):
++                    return ExecutionGroupIdentity.not_applicable()
++
++                def permit_and_wait(self, **_kwargs):
++                    return ProviderExecution([], 0, "", "")
++
++                def abort_before_permit(self):
++                    return None
++
++                def cleanup_after_terminal(self):
++                    return None
++
++            supported_root = Path(tmp) / "supported-authority"
++            supported = ModelInvocationCall(
++                supported_root,
++                _model_context(
++                    supported=True,
++                    descriptor=fixture["descriptor"],
++                ),
++                supported=True,
++                systemd_runner_factory=FakeGatedRunner,
++            )
++            supported.execute(
++                [str(Path(sys.executable)), "-c", "print('supported')"],
++                cwd=fixture["repository"],
++                input_text="prompt",
++                timeout_seconds=10,
++            )
++            self.assertTrue(supported.lifecycle.started_path.is_file())
++            start_record = json.loads(
++                supported.lifecycle.started_path.read_text(encoding="utf-8")
++            )
++            self.assertEqual(
++                start_record["experiment_sandbox_policy_sha256"],
++                fixture["descriptor"]["policy_sha256"],
++            )
++            self.assertEqual(captures[0]["cwd"], "/")
++            self.assertEqual(
++                captures[0]["command"][0],
++                fixture["descriptor"]["bwrap_path"],
++            )
++            self.assertEqual(
++                captures[0]["environment"],
++                fixture["descriptor"]["environment"],
++            )
++
++            fake_root = Path(tmp) / "fake-authority"
++            fake = ModelInvocationCall(
++                fake_root,
++                _model_context(
++                    supported=False,
++                    descriptor=fixture["descriptor"],
++                ),
++                supported=False,
++            )
++            with patch(
++                "agentteam_runtime.model_invocation._run_bounded_process",
++                return_value=ProviderExecution([], 0, "", ""),
++            ) as bounded:
++                fake.execute(
++                    [str(Path(sys.executable)), "-c", "print('fake')"],
++                    cwd=fixture["repository"],
++                    input_text="prompt",
++                    timeout_seconds=10,
++                )
++            self.assertEqual(
++                bounded.call_args.args[0][0],
++                fixture["descriptor"]["bwrap_path"],
++            )
++            self.assertEqual(
++                bounded.call_args.kwargs["environment"],
++                fixture["descriptor"]["environment"],
++            )
++
++    def test_uncertified_namespace_fails_before_durable_provider_start(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            fixture = _sandbox_fixture(tmp)
++            tampered_environment = copy.deepcopy(fixture["descriptor"])
++            tampered_environment["environment"]["UNDECLARED_SECRET"] = "unsafe"
++            cases = {
++                "uncertified": fixture["uncertified_descriptor"],
++                "environment-drift": tampered_environment,
++            }
++            for index, (name, descriptor) in enumerate(cases.items()):
++                with self.subTest(name=name):
++                    invocation = ModelInvocationCall(
++                        Path(tmp) / f"authority-{index}",
++                        _model_context(
++                            supported=False,
++                            descriptor=descriptor,
++                        ),
++                        supported=False,
++                    )
++                    with patch(
++                        "agentteam_runtime.model_invocation.subprocess.Popen"
++                    ) as popen:
++                        with self.assertRaises(ModelInvocationIntegrityError):
++                            invocation.execute(
++                                [
++                                    str(Path(sys.executable)),
++                                    "-c",
++                                    "print('unsafe')",
++                                ],
++                                cwd=fixture["repository"],
++                                input_text="prompt",
++                                timeout_seconds=10,
++                            )
++                    popen.assert_not_called()
++                    self.assertFalse(invocation.lifecycle.started_path.exists())
++
++    def test_trusted_argv_evaluation_waits_for_terminal_and_avoids_shell(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            root = Path(tmp)
++            fixture = _sandbox_fixture(root)
++            invocation_root = root / "model_invocations"
++            lifecycle = invocation_root / "INV-FIXTURE"
++            lifecycle.mkdir(parents=True)
++            (lifecycle / "started.json").write_text(
++                '{"invocation_id":"INV-FIXTURE"}\n',
++                encoding="utf-8",
++            )
++            evaluator = root / "trusted-evaluator.py"
++            evaluator.write_text(
++                "import sys\nprint(sys.argv[1])\n",
++                encoding="utf-8",
++            )
++            evaluator_digest = hashlib.sha256(evaluator.read_bytes()).hexdigest()
++            prompt = root / "prompt.txt"
++            context = root / "context.json"
++            taskpack = root / "taskpack"
++            artifacts = root / "artifacts"
++            prompt.write_text("safe prompt\n", encoding="utf-8")
++            context.write_text("{}\n", encoding="utf-8")
++            taskpack.mkdir()
++            artifacts.mkdir()
++            (taskpack / "task.json").write_text("{}\n", encoding="utf-8")
++            scan_groups = {
++                "prompt": [prompt],
++                "context": [context],
++                "taskpack": [taskpack],
++                "artifacts": [artifacts],
++            }
++            marker = root / "shell-must-not-run"
++            command = [
++                str(Path(sys.executable)),
++                str(evaluator),
++                f"literal;touch {marker}",
++            ]
++
++            with patch(
++                "agentteam_runtime.experiment_sandbox.subprocess.Popen"
++            ) as popen:
++                with self.assertRaisesRegex(
++                    ExperimentEvaluationBlocked,
++                    "must terminate",
++                ):
++                    run_trusted_argv_evaluator(
++                        invocation_root=invocation_root,
++                        command=command,
++                        cwd=root,
++                        evaluator_artifact=evaluator,
++                        evaluator_sha256=evaluator_digest,
++                        canary_path=fixture["canary"],
++                        scan_groups=scan_groups,
++                        timeout_seconds=10,
++                    )
++            popen.assert_not_called()
++
++            (lifecycle / "terminal.json").write_text(
++                json.dumps(
++                    {
++                        "invocation_id": "INV-FIXTURE",
++                        "terminal_status": "completed",
++                    },
++                    sort_keys=True,
++                    separators=(",", ":"),
++                )
++                + "\n",
++                encoding="utf-8",
++            )
++            evidence_path = root / "evaluation.json"
++            evidence = run_trusted_argv_evaluator(
++                invocation_root=invocation_root,
++                command=command,
++                cwd=root,
++                evaluator_artifact=evaluator,
++                evaluator_sha256=evaluator_digest,
++                canary_path=fixture["canary"],
++                scan_groups=scan_groups,
++                timeout_seconds=10,
++                evidence_path=evidence_path,
++            )
++
++            self.assertEqual(evidence["evaluation_status"], "passed")
++            self.assertTrue(evidence["promotion_eligible"])
++            self.assertTrue(evidence["evaluator_started"])
++            self.assertFalse(marker.exists())
++            self.assertEqual(len(evidence["terminal_invocations"]), 1)
++            self.assertEqual(evidence["pre_run_leak_scan"]["scan_status"], "clean")
++            self.assertEqual(evidence["post_run_leak_scan"]["scan_status"], "clean")
++            self.assertEqual(validate_evaluation_evidence(evidence), evidence)
++            self.assertTrue(evidence_path.is_file())
++
++    def test_prompt_context_taskpack_and_artifact_canary_scans_are_bounded(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            fixture = _sandbox_fixture(tmp)
++            root = Path(tmp)
++            group_paths = {}
++            for group in ("prompt", "context", "taskpack", "artifacts"):
++                path = root / f"{group}.txt"
++                path.write_text(f"safe {group}\n", encoding="utf-8")
++                group_paths[group] = [path]
++            clean = scan_canary_leakage(
++                group_paths,
++                canary_path=fixture["canary"],
++            )
++            self.assertEqual(clean["scan_status"], "clean")
++
++            digest = hashlib.sha256(fixture["canary"].read_bytes()).hexdigest()
++            Path(group_paths["context"][0]).write_text(
++                f"context leaked {digest}\n",
++                encoding="utf-8",
++            )
++            leaked = scan_canary_leakage(
++                group_paths,
++                canary_path=fixture["canary"],
++            )
++            self.assertEqual(leaked["scan_status"], "leak_detected")
++            self.assertEqual(leaked["findings"][0]["group"], "context")
++            self.assertEqual(leaked["findings"][0]["match"], "canary_sha256")
++
++            with self.assertRaisesRegex(
++                ExperimentSandboxUnavailable,
++                "byte bound",
++            ):
++                scan_canary_leakage(
++                    group_paths,
++                    canary_path=fixture["canary"],
++                    max_bytes=1,
++                )
++
++
+ if __name__ == "__main__":
+     unittest.main()

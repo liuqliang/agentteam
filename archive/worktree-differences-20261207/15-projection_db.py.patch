@@ -1,0 +1,201 @@
+diff --git a/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/projection_db.py b/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/projection_db.py
+index e14910d6b3b74afcdceab81e6f39e2847415091e..dd4cf49248d44afaecc58062f97cc71bc93124bd 100644
+--- a/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/projection_db.py
++++ b/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/projection_db.py
+@@ -9,12 +9,13 @@ from .experiment_results import (
+     ExperimentResultError,
+     load_experiment_result_bundle,
+     load_latest_experiment_recovery_snapshot,
++    validate_experiment_clean_snapshot_cleanup,
+     validate_experiment_recovery_snapshot,
+     validate_experiment_result_bundle,
+ )
+ from .token_usage import normalize_token_usage, token_usage_from_state
+ 
+-PROJECTION_SCHEMA_VERSION = "agentteam_projection.v6"
++PROJECTION_SCHEMA_VERSION = "agentteam_projection.v7"
+ PROJECTION_WARNING_UNAVAILABLE = "projection_db_unavailable"
+ PROJECTION_REBUILD_NEXT_ACTION = "run agentteam db rebuild"
+ PROJECTION_REBUILD_HINT = "agentteam db rebuild"
+@@ -665,7 +666,8 @@ def read_projected_experiment_results(work_root):
+             ) as connection:
+                 rows = connection.execute(
+                     """
+-                    select bundle_sha256, bundle_json
++                    select bundle_sha256, bundle_json, cleanup_status,
++                           cleanup_receipt_sha256, cleanup_receipt_json
+                     from experiment_results
+                     order by experiment_run_id
+                     """
+@@ -674,9 +676,22 @@ def read_projected_experiment_results(work_root):
+                 {
+                     "bundle_sha256": digest,
+                     "bundle": json.loads(bundle_json),
++                    "cleanup_status": cleanup_status,
++                    "cleanup_receipt_sha256": cleanup_receipt_sha256,
++                    "cleanup_receipt": (
++                        json.loads(cleanup_receipt_json)
++                        if cleanup_receipt_json is not None
++                        else None
++                    ),
+                     "projection_source": "db",
+                 }
+-                for digest, bundle_json in rows
++                for (
++                    digest,
++                    bundle_json,
++                    cleanup_status,
++                    cleanup_receipt_sha256,
++                    cleanup_receipt_json,
++                ) in rows
+             ]
+         except (sqlite3.DatabaseError, json.JSONDecodeError):
+             pass
+@@ -684,6 +699,11 @@ def read_projected_experiment_results(work_root):
+         {
+             "bundle_sha256": item["bundle_sha256"],
+             "bundle": item["bundle"],
++            "cleanup_status": item["cleanup_status"],
++            "cleanup_receipt_sha256": item[
++                "cleanup_receipt_sha256"
++            ],
++            "cleanup_receipt": item["cleanup_receipt"],
+             "projection_source": "files",
+         }
+         for item in _scan_work_root(work_root)["experiment_results"]
+@@ -1022,6 +1042,11 @@ def _scan_experiment_results(runs):
+                 ]["identity_sha256"],
+                 "bundle_sha256": sealed["bundle_sha256"],
+                 "bundle": bundle,
++                "cleanup_status": sealed["cleanup_status"],
++                "cleanup_receipt_sha256": sealed[
++                    "cleanup_receipt_sha256"
++                ],
++                "cleanup_receipt": sealed["cleanup_receipt"],
+             }
+         )
+     return sorted(
+@@ -2219,7 +2244,10 @@ def _create_projection_schema(connection):
+             raw_spool_bytes_written integer not null,
+             projection_identity_sha256 text not null,
+             bundle_sha256 text not null,
+-            bundle_json text not null
++            bundle_json text not null,
++            cleanup_status text not null,
++            cleanup_receipt_sha256 text,
++            cleanup_receipt_json text
+         )
+         """
+     )
+@@ -2667,10 +2695,11 @@ def _write_projection_rows(connection, projection):
+             expected_operator_actions, corrective_interventions,
+             decision_escalations, artifact_bytes_written,
+             raw_spool_bytes_written, projection_identity_sha256,
+-            bundle_sha256, bundle_json
++            bundle_sha256, bundle_json, cleanup_status,
++            cleanup_receipt_sha256, cleanup_receipt_json
+         ) values(
+             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+-            ?, ?
++            ?, ?, ?, ?, ?
+         )
+         """,
+         [
+@@ -2702,6 +2731,13 @@ def _write_projection_rows(connection, projection):
+                 item["projection_identity_sha256"],
+                 item["bundle_sha256"],
+                 _json_dumps(item["bundle"]),
++                item["cleanup_status"],
++                item["cleanup_receipt_sha256"],
++                (
++                    _json_dumps(item["cleanup_receipt"])
++                    if item["cleanup_receipt"] is not None
++                    else None
++                ),
+             )
+             for item in projection["experiment_results"]
+         ],
+@@ -2889,7 +2925,8 @@ def _database_experiment_result_digest(connection):
+                    expected_operator_actions, corrective_interventions,
+                    decision_escalations, artifact_bytes_written,
+                    raw_spool_bytes_written, projection_identity_sha256,
+-                   bundle_sha256, bundle_json
++                   bundle_sha256, bundle_json, cleanup_status,
++                   cleanup_receipt_sha256, cleanup_receipt_json
+             from experiment_results
+             order by experiment_run_id
+             """
+@@ -2904,7 +2941,18 @@ def _database_experiment_result_digest(connection):
+             bundle = json.loads(row[21])
+             validate_experiment_result_bundle(bundle)
+             budget = json.loads(row[13])
+-        except (json.JSONDecodeError, ExperimentResultError) as exc:
++            receipt = (
++                json.loads(row[24])
++                if row[24] is not None
++                else None
++            )
++            if receipt is not None:
++                validate_experiment_clean_snapshot_cleanup(receipt)
++        except (
++            json.JSONDecodeError,
++            TypeError,
++            ExperimentResultError,
++        ) as exc:
+             raise ProjectionIntegrityError(
+                 "experiment result projection payload is invalid"
+             ) from exc
+@@ -2937,12 +2985,41 @@ def _database_experiment_result_digest(connection):
+             raise ProjectionIntegrityError(
+                 "experiment result projection columns disagree with bundle"
+             )
++        cleanup_status = row[22]
++        receipt_sha256 = row[23]
++        if receipt is None:
++            if (
++                cleanup_status != "incomplete"
++                or receipt_sha256 is not None
++            ):
++                raise ProjectionIntegrityError(
++                    "missing cleanup receipt is not projected as incomplete"
++                )
++        else:
++            expected_cleanup_status = (
++                "failed"
++                if receipt["cleanup_status"] == "failed"
++                else "completed"
++            )
++            if (
++                cleanup_status != expected_cleanup_status
++                or not isinstance(receipt_sha256, str)
++                or receipt["experiment_run_id"]
++                != bundle["experiment_run_id"]
++                or receipt["sealed_result_bundle_sha256"] != row[20]
++            ):
++                raise ProjectionIntegrityError(
++                    "cleanup projection differs from immutable receipt"
++                )
+         projected.append(
+             {
+                 "experiment_run_id": row[0],
+                 "bundle_sha256": row[20],
+                 "projection_identity_sha256": row[19],
+                 "bundle": bundle,
++                "cleanup_status": cleanup_status,
++                "cleanup_receipt_sha256": receipt_sha256,
++                "cleanup_receipt": receipt,
+             }
+         )
+     return _experiment_result_digest(projected)
+@@ -3986,6 +4063,11 @@ def _experiment_result_digest(results):
+                         "projection_identity_sha256"
+                     ],
+                     "bundle": item["bundle"],
++                    "cleanup_status": item["cleanup_status"],
++                    "cleanup_receipt_sha256": item[
++                        "cleanup_receipt_sha256"
++                    ],
++                    "cleanup_receipt": item["cleanup_receipt"],
+                 }
+             ).encode("utf-8")
+         )

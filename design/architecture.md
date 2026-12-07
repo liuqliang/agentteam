@@ -20,9 +20,11 @@ vague task
   -> implementation pack
   -> autonomous implementation loop
   -> backlog and task slicing
+  -> process mode classification
   -> repo grounding
   -> task context packs
-  -> bounded worker tasks
+  -> bounded semantic implementation slices
+  -> compact evidence or high-risk trace
 ```
 
 Exact semantic-design workflow details live in `artifact_workflow_sop.md`.
@@ -51,7 +53,9 @@ The resulting architecture separates responsibilities:
 - empirical probes test whether the paper design survives runtime contact;
 - implementation packs convert semantic design into executable worker tasks;
 - the autonomous implementation loop maintains backlog, progress, event log,
-  map freshness, and task selection;
+  map freshness, process mode, and task selection;
+- implementation tasks are sliced by semantic capability, not by helper,
+  file, or trace microsteps;
 - repo indexes guide context selection but do not replace reading real source.
 
 ## Layered System
@@ -99,7 +103,7 @@ The hierarchy is artifact-centered:
 | Adversarial Reviewer | Searches for likely failure modes and brittle assumptions. | Produces blockers or redesign risks. |
 | Validation Planner | Converts acceptance criteria into checks and empirical probes. | Owns the validation plan draft. |
 | Implementation Orchestrator | Runs the autonomous implementation loop after semantic design. | Owns backlog, progress, event log, task selection, and resume behavior; cannot silently change semantic contract. |
-| Task Slicer | Splits semantic objectives and milestones into bounded task cards. | Produces implementation tasks; does not edit code or semantic artifacts. |
+| Task Slicer | Splits semantic objectives and milestones into bounded semantic capability slices. | Produces implementation tasks; does not edit code or semantic artifacts. |
 | Repo Map Manager | Maintains repo map freshness and local invalidation. | Produces derived observations, not semantic truth. |
 | Repo Grounding Agent | Builds or refreshes repository inventory, verification contract, test surface, and language-pack facts. | Produces derived repo index artifacts, not semantic authority. |
 | Context Pack Builder | Selects task-local source context from the repo index and real files. | Produces bounded context packs and task cards. |
@@ -241,6 +245,13 @@ the final evidence level. The orchestrator or Risk Classifier Gate sets the
 level before integration. A worker can raise risk by providing evidence; it
 cannot lower a rule-triggered level.
 
+For ordinary L0/L1 implementation work, Git commits or stable diff snapshots
+should provide the changed-file and diff evidence. Compact events carry the
+process metadata that Git cannot: task id, process mode, verification result,
+functional impact, known exclusions, and next action. High-risk L2/L3
+capability envelopes keep milestone or semantic traces, even when their inner
+implementation slices are compact.
+
 ## State And Persistence
 
 The current design set should be addressable through `output/current/` during a
@@ -277,6 +288,16 @@ and `upgrade_reason` when an upgrade occurs. Subagents may request an upgrade,
 but the orchestrator owns the decision. Model downgrades are allowed only when
 the task is mechanical, the schema is deterministic, and verification does not
 depend on hidden semantic judgment.
+
+The native runtime implements this principle with two independent controls:
+model tier and reasoning effort. Its ordinary Codex default is a deterministic
+role-risk policy: Luna/medium for repository mapping and L0 implementation,
+Terra/medium for planning, context, authoring, review, repair, and L1
+implementation, and Sol/high for L2/L3 implementation or semantic authority.
+A retryable failure may escalate one level once. Benchmark runs freeze their
+model profile and do not use adaptive routing. The scheduler publishes the
+selection and reason before dispatch; workers cannot silently select or upgrade
+their own model.
 
 ## Implementation Pack Boundary
 

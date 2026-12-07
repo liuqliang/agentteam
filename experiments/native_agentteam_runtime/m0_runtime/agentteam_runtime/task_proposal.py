@@ -1,3 +1,15 @@
+from copy import deepcopy
+
+from .independent_review import (
+    CANONICAL_REVIEWER_ROLE,
+    MILESTONE_REVIEW_SCOPE,
+    REVIEWER_ROLE_ALIASES,
+    REVIEW_WORK_TYPES,
+)
+from .work_units import work_unit_fields
+from .task_graph import TASK_GRAPH_V2, apply_requirement_delivery
+
+
 _VALID_BACKLOG_STATUSES = {"ready", "blocked"}
 _VALID_RISK_TARGETS = {"L0", "L1", "L2", "L3"}
 _VALID_EVIDENCE_STATUSES = {"complete", "incomplete", "escalated", "blocked"}
@@ -19,9 +31,22 @@ def normalize_task_proposal(
     )
     if not isinstance(proposal, dict):
         raise ValueError("task proposal must be an object")
+    if {"removed_task_ids", "updated_tasks", "goal", "semantic_authority"}.intersection(proposal):
+        raise ValueError("task proposal may only add work within the authorized goal")
     milestone_id = _required_string(proposal, "milestone_id")
     raw_tasks = proposal.get("tasks")
-    if not isinstance(raw_tasks, list) or not raw_tasks:
+    version = proposal.get("task_graph_schema_version", "task_graph.v1")
+    if not isinstance(version, str) or version not in {"task_graph.v1", TASK_GRAPH_V2}:
+        raise ValueError("unsupported proposal task_graph_schema_version")
+    delivery = None
+    if version == TASK_GRAPH_V2:
+        delivery = apply_requirement_delivery(
+            {"task_graph_schema_version": version, "requirement_delivery": []},
+            proposal.get("requirement_delivery"),
+        )["requirement_delivery"]
+    elif "requirement_delivery" in proposal:
+        raise ValueError("requirement_delivery requires task_graph.v2")
+    if not isinstance(raw_tasks, list) or (not raw_tasks and not delivery):
         raise ValueError("tasks must be a non-empty list")
 
     generated_task_ids = []
@@ -39,16 +64,30 @@ def normalize_task_proposal(
             allowed_dependency_ids=allowed_dependency_ids,
             allowed_roles=allowed_roles,
             allowed_write_scopes=allowed_write_scopes,
+            explicit_execution_contract=version == TASK_GRAPH_V2,
         )
         for raw_task in raw_tasks
     ]
     _validate_generated_dependency_cycles(tasks)
-    return {
+    normalized = {
         "proposal_status": "accepted",
         "milestone_id": milestone_id,
         "generated_task_ids": generated_task_ids,
         "tasks": tasks,
     }
+    if delivery is not None:
+        normalized.update(task_graph_schema_version=version, requirement_delivery=delivery)
+    if "base_plan_sha256" in proposal:
+        digest = proposal["base_plan_sha256"]
+        if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            raise ValueError("base_plan_sha256 must be a SHA-256 digest")
+        normalized["base_plan_sha256"] = digest
+    if "rationale" in proposal:
+        rationale = _required_string(proposal, "rationale")
+        if len(rationale) > 2000:
+            raise ValueError("task proposal rationale exceeds 2000 characters")
+        normalized["rationale"] = rationale
+    return normalized
 
 
 def _normalize_task(
@@ -57,6 +96,7 @@ def _normalize_task(
     allowed_dependency_ids,
     allowed_roles,
     allowed_write_scopes,
+    explicit_execution_contract=False,
 ):
     if not isinstance(raw_task, dict):
         raise ValueError("task must be an object")
@@ -129,8 +169,81 @@ def _normalize_task(
         artifacts = _string_list(raw_task, artifact_field)
         if artifacts:
             task[artifact_field] = artifacts
+    for field in ("requirement_ids", "acceptance_criteria"):
+        if field in raw_task:
+            task[field] = _non_empty_string_list(raw_task, field, [])
+    if "acceptance_bindings" in raw_task:
+        bindings = raw_task["acceptance_bindings"]
+        if not isinstance(bindings, list) or not bindings:
+            raise ValueError("acceptance_bindings must be a non-empty list")
+        for binding in bindings:
+            if not isinstance(binding, dict) or binding.get("criterion") not in task.get("acceptance_criteria", []):
+                raise ValueError("acceptance binding must reference a task criterion")
+            refs = _non_empty_string_list(binding, "requirement_ids", [])
+            if not set(refs).issubset(task.get("requirement_ids", [])):
+                raise ValueError("acceptance binding must reference the task requirements")
+        task["acceptance_bindings"] = deepcopy(bindings)
+    task.update(work_unit_fields(raw_task))
     task.update(risk_fields)
+    if explicit_execution_contract:
+        _preserve_execution_contract(raw_task, task)
     return task
+
+
+def _preserve_execution_contract(raw_task, task):
+    # Review lineage is controller output, not an honored task-selection input.
+    unsupported = {
+        "reviewed_task_id", "reviewed_task_ids", "reviewed_attempt_id",
+        "reviewed_attempt_ids", "reviewed_milestone_id", "reviewed_code_state",
+        "task_or_milestone",
+    }.intersection(raw_task)
+    if unsupported:
+        raise ValueError(
+            "v2 proposal cannot set controller-owned review lineage: "
+            + ", ".join(sorted(unsupported))
+            + "; use depends_on, milestone_id and review_scope"
+        )
+    command_field = "task_delta_verification_command"
+    if command_field in raw_task:
+        command = raw_task[command_field]
+        if not isinstance(command, list) or not command or not all(
+            isinstance(part, str) and part.strip() and "\x00" not in part
+            for part in command
+        ):
+            raise ValueError(f"{command_field} must be a non-empty string array without NUL bytes")
+        # Adoption must also apply taskpack's project/controller command policy.
+        task[command_field] = list(command)
+    timeout_field = "task_delta_verification_timeout_seconds"
+    if timeout_field in raw_task:
+        raise ValueError(
+            f"v2 proposal does not support {timeout_field}; "
+            "use run-level integration_verification_timeout_seconds"
+        )
+    if "work_type" in raw_task:
+        work_type = raw_task["work_type"]
+        if not isinstance(work_type, str) or not work_type.strip():
+            raise ValueError("work_type must be a non-empty string")
+        task["work_type"] = work_type
+    if "review_scope" in raw_task:
+        scope = raw_task["review_scope"]
+        if scope not in ("task", MILESTONE_REVIEW_SCOPE):
+            raise ValueError("v2 review_scope must be task or milestone")
+        task["review_scope"] = scope
+    if (
+        task["required_role"] in REVIEWER_ROLE_ALIASES
+        or task.get("work_type") in REVIEW_WORK_TYPES
+        or "review_scope" in raw_task
+    ):
+        if task["required_role"] != CANONICAL_REVIEWER_ROLE:
+            raise ValueError("v2 independent review requires canonical required_role reviewer")
+        if task.get("work_type") not in REVIEW_WORK_TYPES:
+            raise ValueError("v2 reviewer work_type must be semantic_review or code_review")
+        if "review_scope" not in task:
+            raise ValueError("v2 reviewer requires explicit review_scope: task or milestone")
+        if not task["depends_on"]:
+            raise ValueError("v2 reviewer requires depends_on review targets")
+        if task["review_scope"] == "task" and len(task["depends_on"]) != 1:
+            raise ValueError("v2 task review requires exactly one dependency; use milestone for joint review")
 
 
 def normalize_evidence_summary(summary, default_level="L1"):

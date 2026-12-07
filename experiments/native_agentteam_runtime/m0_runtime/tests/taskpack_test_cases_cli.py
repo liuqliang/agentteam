@@ -615,7 +615,7 @@ class CliMixin:
             tmp_path = Path(tmp)
             repo = tmp_path / "repo"
             work_root = tmp_path / "agentteam-work"
-            _init_repo(repo)
+            _init_repo(repo, with_verification_test=True)
             subprocess.run(
                 [
                     "python3",
@@ -711,7 +711,7 @@ class CliMixin:
             tmp_path = Path(tmp)
             repo = tmp_path / "repo"
             work_root = tmp_path / "agentteam-work"
-            _init_repo(repo)
+            _init_repo(repo, with_verification_test=True)
             _init_agentteam_profile_for_test(repo, work_root, "record-integrate-project")
             _start_fake_agentteam_run_for_test(
                 repo,
@@ -800,7 +800,7 @@ class CliMixin:
             tmp_path = Path(tmp)
             repo = tmp_path / "repo"
             work_root = tmp_path / "agentteam-work"
-            _init_repo(repo)
+            _init_repo(repo, with_verification_test=True)
             _init_agentteam_profile_for_test(repo, work_root, "rebase-integrate-project")
             _start_fake_agentteam_run_for_test(
                 repo,
@@ -864,7 +864,7 @@ class CliMixin:
             tmp_path = Path(tmp)
             repo = tmp_path / "repo"
             work_root = tmp_path / "agentteam-work"
-            _init_repo(repo)
+            _init_repo(repo, with_verification_test=True)
             subprocess.run(
                 [
                     "python3",

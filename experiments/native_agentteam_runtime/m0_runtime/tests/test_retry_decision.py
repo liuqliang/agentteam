@@ -27,6 +27,19 @@ class RetryDecisionTest(unittest.TestCase):
                 "expected": ("escalate_model", True, True),
             },
             {
+                "case_id": "invalid-model-output-with-transient-log-text",
+                "failure_category": "runtime_error",
+                "runtime_result": {
+                    "result_status": "failed",
+                    "changed_files": [],
+                    "output": {
+                        "error": "invalid_output_last_message_json",
+                        "stdout": "worker discussed a temporary failure while debugging",
+                    },
+                },
+                "expected": ("escalate_model", True, True),
+            },
+            {
                 "case_id": "permission-failure",
                 "failure_category": "runtime_error",
                 "runtime_result": {

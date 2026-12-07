@@ -1,0 +1,109 @@
+{
+  "schema_version": "requests_graph_planning_evidence.v1",
+  "full_run_root": "/home/liuql/.local/share/agentteam/experiments/requests-task-graph-planning-20260907-v2",
+  "calls": [
+    {
+      "name": "author-1",
+      "kind": "fresh_author",
+      "status": "rejected",
+      "wall_time_seconds": 223.168,
+      "taskpack_validation": {
+        "error_type": "TaskpackValidationError",
+        "error": "TASK-AUTHOR_1-REVIEW-241 write_scope must be a non-empty list; TASK-AUTHOR_1-REVIEW-241 independent reviewer must use canonical role reviewer"
+      },
+      "graph_validation": "passed",
+      "command_count": 10,
+      "evidence": "evidence/author-1"
+    },
+    {
+      "name": "author-2",
+      "kind": "fresh_author",
+      "status": "rejected",
+      "wall_time_seconds": 254.294,
+      "taskpack_validation": {
+        "error_type": "TaskpackValidationError",
+        "error": "TASK-AUTHOR_2-REVIEW-M241 write_scope must be a non-empty list; TASK-AUTHOR_2-REVIEW-M241 independent reviewer must use canonical role reviewer"
+      },
+      "graph_validation": "passed",
+      "command_count": 11,
+      "evidence": "evidence/author-2"
+    },
+    {
+      "name": "author-repair-1",
+      "kind": "repair",
+      "status": "rejected",
+      "wall_time_seconds": 307.443,
+      "taskpack_validation": {
+        "error_type": "TaskpackValidationError",
+        "error": "continuation_of requires the same implementation role; review must remain independent; TASK-AUTHOR_REPAIR_1-REVIEW-241 write_scope must be a non-empty list"
+      },
+      "graph_validation": {
+        "error_type": "TaskGraphError",
+        "error": "continuation_of requires the same implementation role; review must remain independent"
+      },
+      "command_count": 10,
+      "evidence": "evidence/author-repair-1"
+    }
+  ],
+  "usage": [
+    {
+      "call": "author-1",
+      "terminal_path": "/home/liuql/.local/share/agentteam/experiments/requests-task-graph-planning-20260907-v2/authority/author-1/experiment_lifecycles/author-1/model_invocations/INV-7a2fe709061c40a7afea815b2277672c/terminal.json",
+      "terminal_sha256": "a41fa27a8291d7b032fa94a2239ca3eaa8c5efe1b885a084e4c9e7f5c0178c61",
+      "stdout_sha256": "2b775b8b2a44b8573f7cd4bcde2497062e042ff1abfdbe48fa39428b7d7d2719",
+      "invocation_id": "INV-7a2fe709061c40a7afea815b2277672c",
+      "usage_status": "reported",
+      "usage_source": "codex_jsonl",
+      "terminal_status": "completed",
+      "input_tokens": 482494,
+      "cached_input_tokens": 407296,
+      "output_tokens": 9843,
+      "total_tokens": 492337,
+      "reasoning_tokens": 1592
+    },
+    {
+      "call": "author-2",
+      "terminal_path": "/home/liuql/.local/share/agentteam/experiments/requests-task-graph-planning-20260907-v2/authority/author-2/experiment_lifecycles/author-2/model_invocations/INV-3725d623c4524532816f95e08a823cb2/terminal.json",
+      "terminal_sha256": "9ad0a9a434fdea95db6e0572873de40f96f9dbb9fa0929bc655255a230851864",
+      "stdout_sha256": "f9c9af5d0fdfd113dfd2a5ed9937412b2d3e26491332a0a4cf868fe8b3223a2b",
+      "invocation_id": "INV-3725d623c4524532816f95e08a823cb2",
+      "usage_status": "reported",
+      "usage_source": "codex_jsonl",
+      "terminal_status": "completed",
+      "input_tokens": 481100,
+      "cached_input_tokens": 439296,
+      "output_tokens": 10388,
+      "total_tokens": 491488,
+      "reasoning_tokens": 1469
+    },
+    {
+      "call": "author-repair-1",
+      "terminal_path": "/home/liuql/.local/share/agentteam/experiments/requests-task-graph-planning-20260907-v2/authority/author-repair-1/experiment_lifecycles/author-repair-1/model_invocations/INV-3227caab472a43098650828af7dd6a95/terminal.json",
+      "terminal_sha256": "08a63aa75526c57a128a2c10fb157c7852941dd036df63a67fc31972e6e94e62",
+      "stdout_sha256": "e255fcd456236df21305b222522f07820442ef4d67aa52984137736cc5dc74b6",
+      "invocation_id": "INV-3227caab472a43098650828af7dd6a95",
+      "usage_status": "reported",
+      "usage_source": "codex_jsonl",
+      "terminal_status": "completed",
+      "input_tokens": 501247,
+      "cached_input_tokens": 426496,
+      "output_tokens": 13329,
+      "total_tokens": 514576,
+      "reasoning_tokens": 1676
+    }
+  ],
+  "total_tokens": 1498401,
+  "input_tokens": 1464841,
+  "cached_input_tokens": 1273088,
+  "output_tokens": 33560,
+  "all_usage_reported": true,
+  "token_authority": "provider usage in immutable lifecycle terminals; cached input is included in input",
+  "operator_development_and_review_tokens_included": false,
+  "source_status": "",
+  "source_tree": "ad6b385fee1424258097703f8d4a2a6a587e10a0",
+  "implementation_authorized": false,
+  "target_tests_authorized": false,
+  "execution_boundary_check": "operator command-log review required; a prompt prohibition alone is not proof",
+  "source_merge": false,
+  "release_activation": false
+}

@@ -1,0 +1,591 @@
+{
+  "schema_version": "cohesive_work_pilot_analysis.v1",
+  "root": "/home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2",
+  "accounting_correction": "Native Codex exec 0.153.2 reports invocation usage even when resuming. A resume request alone must not force session_cumulative. Original terminal records are unchanged.",
+  "arms": [
+    {
+      "arm": "coherent",
+      "wall_time_seconds": 84.975,
+      "task_statuses": [
+        "blocked"
+      ],
+      "final_acceptance_exit_code": 1,
+      "invocation_count": 1,
+      "reported_count": 1,
+      "tokens": {
+        "input_tokens": 276720,
+        "cached_input_tokens": 240384,
+        "output_tokens": 3668,
+        "total_tokens": 280388,
+        "reasoning_tokens": 546
+      },
+      "invocations": [
+        {
+          "invocation_id": "INV-9b72cfab0dc4486593be469a076ef949",
+          "task_id": "FEATURE-1",
+          "provider_resume_mode": "new",
+          "provider_session_id": "01a076e6-c014-7463-976c-65a110463a49",
+          "provider_predecessor_invocation_id": null,
+          "original_usage_status": "reported",
+          "original_unavailable_reason": null,
+          "corrected_usage": {
+            "usage_status": "reported",
+            "usage_source": "codex_jsonl",
+            "provider_usage_scope": "invocation",
+            "accounting_method": "provider_reported",
+            "provider_usage_snapshot": null,
+            "unavailable_reason": null,
+            "input_tokens": 276720,
+            "output_tokens": 3668,
+            "total_tokens": 280388,
+            "cached_input_tokens": 240384,
+            "reasoning_tokens": 546
+          },
+          "diagnostics": {
+            "schema_version": "invocation_cost_profile.v1",
+            "token_authority": "corrected_native_exec_usage",
+            "transcript": {
+              "path": "/home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/coherent/run/model_invocations/INV-9b72cfab0dc4486593be469a076ef949/stdout.jsonl",
+              "bytes": 52273,
+              "line_count": 24,
+              "malformed_line_count": 0,
+              "event_counts": {
+                "item.completed": 12,
+                "item.started": 9,
+                "thread.started": 1,
+                "turn.completed": 1,
+                "turn.started": 1
+              }
+            },
+            "tool_round_proxy": {
+              "completed_tool_operations": 9,
+              "completed_command_count": 5,
+              "completed_file_change_count": 4,
+              "commands_before_first_file_change": 2
+            },
+            "command_output": {
+              "total_chars": 39345,
+              "max_single_command": {
+                "chars": 25202,
+                "category": "repo_context",
+                "command_excerpt": "/bin/bash -lc \"sed -n '1,240p' /home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/coherent/run/repo_contexts/FEATURE-1-ATTEMPT-001-implementation_worker-worker-view.json && git status --short && sed -n '1,260p' agentteam_runtime/task_graph.py && rg -n \\\"TaskGraph|dependency|decision_id|continuation\\\" tests agentteam_runtime checks\""
+              },
+              "by_category": {
+                "repo_context": {
+                  "command_count": 1,
+                  "output_chars": 25202
+                },
+                "source_read": {
+                  "command_count": 1,
+                  "output_chars": 11822
+                },
+                "verification": {
+                  "command_count": 3,
+                  "output_chars": 2321
+                }
+              }
+            },
+            "repeated_path_references": [
+              {
+                "path": "agentteam_runtime/task_graph.py",
+                "command_count": 2
+              }
+            ]
+          },
+          "sources": {
+            "/home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/coherent/run/model_invocations/INV-9b72cfab0dc4486593be469a076ef949/terminal.json": "06309bcd5d8e291187d6e9995aed6f51a5743bbec06e4133fef04a17d7ed3969",
+            "/home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/coherent/run/model_invocations/INV-9b72cfab0dc4486593be469a076ef949/started.json": "2491c6aed77780f3640482378196a54144764996f3e03119b1eceeba3ebc1e4e",
+            "/home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/coherent/run/model_invocations/INV-9b72cfab0dc4486593be469a076ef949/stdout.jsonl": "cb3fa584ba22568cfb24d367fe7be2b101f20c5bd63f955f83fa215d329eeff1"
+          }
+        }
+      ],
+      "result_source": {
+        "/home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/coherent/result.json": "1a644c3b35e095fabd83737cfb378ef1003ad489d19b45f01202e85f7a6bc319"
+      }
+    },
+    {
+      "arm": "split-new",
+      "wall_time_seconds": 171.665,
+      "task_statuses": [
+        "done",
+        "done"
+      ],
+      "final_acceptance_exit_code": 0,
+      "invocation_count": 2,
+      "reported_count": 2,
+      "tokens": {
+        "input_tokens": 418501,
+        "cached_input_tokens": 349696,
+        "output_tokens": 8390,
+        "total_tokens": 426891,
+        "reasoning_tokens": 1185
+      },
+      "invocations": [
+        {
+          "invocation_id": "INV-65fe06ae3b634744a86ad3f110ebf4ca",
+          "task_id": "FEATURE-1",
+          "provider_resume_mode": "new",
+          "provider_session_id": "01a076e8-0bf3-7823-aa0e-c3486b20eac6",
+          "provider_predecessor_invocation_id": null,
+          "original_usage_status": "reported",
+          "original_unavailable_reason": null,
+          "corrected_usage": {
+            "usage_status": "reported",
+            "usage_source": "codex_jsonl",
+            "provider_usage_scope": "invocation",
+            "accounting_method": "provider_reported",
+            "provider_usage_snapshot": null,
+            "unavailable_reason": null,
+            "input_tokens": 118381,
+            "output_tokens": 3191,
+            "total_tokens": 121572,
+            "cached_input_tokens": 89088,
+            "reasoning_tokens": 489
+          },
+          "diagnostics": {
+            "schema_version": "invocation_cost_profile.v1",
+            "token_authority": "corrected_native_exec_usage",
+            "transcript": {
+              "path": "/home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/split-new/run/model_invocations/INV-65fe06ae3b634744a86ad3f110ebf4ca/stdout.jsonl",
+              "bytes": 38129,
+              "line_count": 15,
+              "malformed_line_count": 0,
+              "event_counts": {
+                "item.completed": 8,
+                "item.started": 4,
+                "thread.started": 1,
+                "turn.completed": 1,
+                "turn.started": 1
+              }
+            },
+            "tool_round_proxy": {
+              "completed_tool_operations": 4,
+              "completed_command_count": 3,
+              "completed_file_change_count": 1,
+              "commands_before_first_file_change": 2
+            },
+            "command_output": {
+              "total_chars": 27318,
+              "max_single_command": {
+                "chars": 14094,
+                "category": "git",
+                "command_excerpt": "/bin/bash -lc \"sed -n '55,270p' agentteam_runtime/task_graph.py && sed -n '1,115p' checks/acceptance.py && git status --short\""
+              },
+              "by_category": {
+                "git": {
+                  "command_count": 1,
+                  "output_chars": 14094
+                },
+                "repo_context": {
+                  "command_count": 1,
+                  "output_chars": 12662
+                },
+                "verification": {
+                  "command_count": 1,
+                  "output_chars": 562
+                }
+              }
+            },
+            "repeated_path_references": [
+              {
+                "path": "checks/acceptance.py",
+                "command_count": 2
+              }
+            ]
+          },
+          "sources": {
+            "/home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/split-new/run/model_invocations/INV-65fe06ae3b634744a86ad3f110ebf4ca/terminal.json": "b18910ce23b287462426d6c5ffd31cfe96820cad6ad618f2c57862b7c11497ed",
+            "/home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/split-new/run/model_invocations/INV-65fe06ae3b634744a86ad3f110ebf4ca/started.json": "e9c84c2d8b0e375708a7f8461f9d1f59572f66616a3c779d9251814e8ef03d12",
+            "/home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/split-new/run/model_invocations/INV-65fe06ae3b634744a86ad3f110ebf4ca/stdout.jsonl": "356e2075a2e55b8ebb741e1384fb139cb348bbc98ac4f603dff6d2e32360db53"
+          }
+        },
+        {
+          "invocation_id": "INV-e7808a5345d94c34a8a3c8798c16f505",
+          "task_id": "FEATURE-2",
+          "provider_resume_mode": "new",
+          "provider_session_id": "01a076e9-09e0-70f1-a122-fbfe53cd53d7",
+          "provider_predecessor_invocation_id": null,
+          "original_usage_status": "reported",
+          "original_unavailable_reason": null,
+          "corrected_usage": {
+            "usage_status": "reported",
+            "usage_source": "codex_jsonl",
+            "provider_usage_scope": "invocation",
+            "accounting_method": "provider_reported",
+            "provider_usage_snapshot": null,
+            "unavailable_reason": null,
+            "input_tokens": 300120,
+            "output_tokens": 5199,
+            "total_tokens": 305319,
+            "cached_input_tokens": 260608,
+            "reasoning_tokens": 696
+          },
+          "diagnostics": {
+            "schema_version": "invocation_cost_profile.v1",
+            "token_authority": "corrected_native_exec_usage",
+            "transcript": {
+              "path": "/home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/split-new/run/model_invocations/INV-e7808a5345d94c34a8a3c8798c16f505/stdout.jsonl",
+              "bytes": 57714,
+              "line_count": 27,
+              "malformed_line_count": 0,
+              "event_counts": {
+                "item.completed": 14,
+                "item.started": 10,
+                "thread.started": 1,
+                "turn.completed": 1,
+                "turn.started": 1
+              }
+            },
+            "tool_round_proxy": {
+              "completed_tool_operations": 10,
+              "completed_command_count": 7,
+              "completed_file_change_count": 3,
+              "commands_before_first_file_change": 2
+            },
+            "command_output": {
+              "total_chars": 43266,
+              "max_single_command": {
+                "chars": 19846,
+                "category": "repo_context",
+                "command_excerpt": "/bin/bash -lc \"sed -n '1,240p' /home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/split-new/run/repo_contexts/FEATURE-2-ATTEMPT-001-implementation_worker-worker-view.json && git status --short && sed -n '1,260p' agentteam_runtime/task_graph.py\""
+              },
+              "by_category": {
+                "git": {
+                  "command_count": 2,
+                  "output_chars": 11479
+                },
+                "repo_context": {
+                  "command_count": 1,
+                  "output_chars": 19846
+                },
+                "source_read": {
+                  "command_count": 1,
+                  "output_chars": 4711
+                },
+                "verification": {
+                  "command_count": 3,
+                  "output_chars": 7230
+                }
+              }
+            },
+            "repeated_path_references": [
+              {
+                "path": "agentteam_runtime/task_graph.py",
+                "command_count": 5
+              },
+              {
+                "path": "tests/test_explain.py",
+                "command_count": 4
+              }
+            ]
+          },
+          "sources": {
+            "/home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/split-new/run/model_invocations/INV-e7808a5345d94c34a8a3c8798c16f505/terminal.json": "de264f04326203fceb358eea32797396ee8665ca61f5c739629ca9cb54e05d0a",
+            "/home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/split-new/run/model_invocations/INV-e7808a5345d94c34a8a3c8798c16f505/started.json": "7b8f903ecaec147e7ec891a56ad6fae600a09cfccfc3574a386564079b561adf",
+            "/home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/split-new/run/model_invocations/INV-e7808a5345d94c34a8a3c8798c16f505/stdout.jsonl": "541d6dc367ae3fd2c8a0349dfea7645863b918ea8920f56d4bc5f5642a8a11e6"
+          }
+        }
+      ],
+      "result_source": {
+        "/home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/split-new/result.json": "5047b4c6a83f287ab7ce56d8700f7abda852f6099f9c04759bb4e5ae178226a8"
+      }
+    },
+    {
+      "arm": "split-resume",
+      "wall_time_seconds": 116.368,
+      "task_statuses": [
+        "done",
+        "done"
+      ],
+      "final_acceptance_exit_code": 0,
+      "invocation_count": 2,
+      "reported_count": 2,
+      "tokens": {
+        "input_tokens": 272946,
+        "cached_input_tokens": 229120,
+        "output_tokens": 5381,
+        "total_tokens": 278327,
+        "reasoning_tokens": 978
+      },
+      "invocations": [
+        {
+          "invocation_id": "INV-17d6a4f055fd4cc987e4acb9f965263f",
+          "task_id": "FEATURE-1",
+          "provider_resume_mode": "new",
+          "provider_session_id": "01a076ea-aa46-7863-b980-cbf5af8b46fd",
+          "provider_predecessor_invocation_id": null,
+          "original_usage_status": "reported",
+          "original_unavailable_reason": null,
+          "corrected_usage": {
+            "usage_status": "reported",
+            "usage_source": "codex_jsonl",
+            "provider_usage_scope": "invocation",
+            "accounting_method": "provider_reported",
+            "provider_usage_snapshot": null,
+            "unavailable_reason": null,
+            "input_tokens": 126267,
+            "output_tokens": 3309,
+            "total_tokens": 129576,
+            "cached_input_tokens": 105216,
+            "reasoning_tokens": 695
+          },
+          "diagnostics": {
+            "schema_version": "invocation_cost_profile.v1",
+            "token_authority": "corrected_native_exec_usage",
+            "transcript": {
+              "path": "/home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/split-resume/run/model_invocations/INV-17d6a4f055fd4cc987e4acb9f965263f/stdout.jsonl",
+              "bytes": 47586,
+              "line_count": 15,
+              "malformed_line_count": 0,
+              "event_counts": {
+                "item.completed": 8,
+                "item.started": 4,
+                "thread.started": 1,
+                "turn.completed": 1,
+                "turn.started": 1
+              }
+            },
+            "tool_round_proxy": {
+              "completed_tool_operations": 4,
+              "completed_command_count": 3,
+              "completed_file_change_count": 1,
+              "commands_before_first_file_change": 2
+            },
+            "command_output": {
+              "total_chars": 36292,
+              "max_single_command": {
+                "chars": 22282,
+                "category": "repo_context",
+                "command_excerpt": "/bin/bash -lc \"sed -n '1,240p' /home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/split-resume/run/repo_contexts/FEATURE-1-ATTEMPT-001-implementation_worker-worker-view.json && sed -n '1,260p' agentteam_runtime/task_graph.py && rg -n \\\"TaskGraph|explain\\\" tests agentteam_runtime checks\""
+              },
+              "by_category": {
+                "git": {
+                  "command_count": 1,
+                  "output_chars": 12116
+                },
+                "repo_context": {
+                  "command_count": 1,
+                  "output_chars": 22282
+                },
+                "verification": {
+                  "command_count": 1,
+                  "output_chars": 1894
+                }
+              }
+            },
+            "repeated_path_references": [
+              {
+                "path": "agentteam_runtime/task_graph.py",
+                "command_count": 2
+              },
+              {
+                "path": "checks/acceptance.py",
+                "command_count": 2
+              }
+            ]
+          },
+          "sources": {
+            "/home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/split-resume/run/model_invocations/INV-17d6a4f055fd4cc987e4acb9f965263f/terminal.json": "9cbf102f1a80645233629681716ca8fb6eedc8e0d0373ad026b36ff0985abec0",
+            "/home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/split-resume/run/model_invocations/INV-17d6a4f055fd4cc987e4acb9f965263f/started.json": "a60586b45a035e9b8cdbdd743fce5614c472ef41c732c54a48bcc253f985b149",
+            "/home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/split-resume/run/model_invocations/INV-17d6a4f055fd4cc987e4acb9f965263f/stdout.jsonl": "386daab153be376eb644456356e83d1cc84e93d3c638c065df43b0ab377b4576"
+          }
+        },
+        {
+          "invocation_id": "INV-ae2980a9a5ac45b1adc3a5312dacba0c",
+          "task_id": "FEATURE-2",
+          "provider_resume_mode": "explicit",
+          "provider_session_id": "01a076ea-aa46-7863-b980-cbf5af8b46fd",
+          "provider_predecessor_invocation_id": "INV-17d6a4f055fd4cc987e4acb9f965263f",
+          "original_usage_status": "unavailable",
+          "original_unavailable_reason": "provider_session_usage_non_monotonic",
+          "corrected_usage": {
+            "usage_status": "reported",
+            "usage_source": "codex_jsonl",
+            "provider_usage_scope": "invocation",
+            "accounting_method": "provider_reported",
+            "provider_usage_snapshot": null,
+            "unavailable_reason": null,
+            "input_tokens": 146679,
+            "output_tokens": 2072,
+            "total_tokens": 148751,
+            "cached_input_tokens": 123904,
+            "reasoning_tokens": 283
+          },
+          "diagnostics": {
+            "schema_version": "invocation_cost_profile.v1",
+            "token_authority": "corrected_native_exec_usage",
+            "transcript": {
+              "path": "/home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/split-resume/run/model_invocations/INV-ae2980a9a5ac45b1adc3a5312dacba0c/stdout.jsonl",
+              "bytes": 22658,
+              "line_count": 11,
+              "malformed_line_count": 0,
+              "event_counts": {
+                "item.completed": 5,
+                "item.started": 3,
+                "thread.started": 1,
+                "turn.completed": 1,
+                "turn.started": 1
+              }
+            },
+            "tool_round_proxy": {
+              "completed_tool_operations": 3,
+              "completed_command_count": 2,
+              "completed_file_change_count": 1,
+              "commands_before_first_file_change": 1
+            },
+            "command_output": {
+              "total_chars": 14603,
+              "max_single_command": {
+                "chars": 13557,
+                "category": "repo_context",
+                "command_excerpt": "/bin/bash -lc \"sed -n '1,260p' /home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/split-resume/run/repo_contexts/FEATURE-2-ATTEMPT-001-implementation_worker-worker-view.json && sed -n '160,230p' agentteam_runtime/task_graph.py && sed -n '1,200p' tests/test_explain.py && git status --short\""
+              },
+              "by_category": {
+                "repo_context": {
+                  "command_count": 1,
+                  "output_chars": 13557
+                },
+                "verification": {
+                  "command_count": 1,
+                  "output_chars": 1046
+                }
+              }
+            },
+            "repeated_path_references": []
+          },
+          "sources": {
+            "/home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/split-resume/run/model_invocations/INV-ae2980a9a5ac45b1adc3a5312dacba0c/terminal.json": "0b2dfa9f319febec6e5e5d4dbbab5add526d69b14870e76d3084ca86c82abbbe",
+            "/home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/split-resume/run/model_invocations/INV-ae2980a9a5ac45b1adc3a5312dacba0c/started.json": "0c0d4e681490613a16598b0ddc644dfba575a9bc8be3d9eb1ba24c0fba7536c2",
+            "/home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/split-resume/run/model_invocations/INV-ae2980a9a5ac45b1adc3a5312dacba0c/stdout.jsonl": "6a64a336a5614b9c06a2284b047851bd7649bed8f145a2499462b3228e2a4460"
+          }
+        }
+      ],
+      "result_source": {
+        "/home/liuql/.local/share/agentteam/experiments/cohesive-work-units-20260906-v2/split-resume/result.json": "aabf1d0d5cbd188d9fc8750a22fdcf5463d19b498412e54d6a51b3e932b3017c"
+      }
+    }
+  ],
+  "total_tokens": 985606,
+  "native_rollout_corroboration": {
+    "path": "/home/liuql/.codex/sessions/2026/09/06/rollout-2026-09-06T21-31-25-01a076ea-aa46-7863-b980-cbf5af8b46fd.jsonl",
+    "sha256": "1326cfc859f8417e2abb664004806dde4ce37c38648298e62206518e511c1506",
+    "turns": [
+      {
+        "turn_id": "01a076ea-aa8f-70f1-9d6e-6c0f51bf2386",
+        "started_at": "2026-09-06T13:31:25.733Z",
+        "model_response_usage": [
+          {
+            "input_tokens": 18090,
+            "cached_input_tokens": 11008,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 634,
+            "reasoning_output_tokens": 75,
+            "total_tokens": 18724
+          },
+          {
+            "input_tokens": 23999,
+            "cached_input_tokens": 17152,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 187,
+            "reasoning_output_tokens": 49,
+            "total_tokens": 24186
+          },
+          {
+            "input_tokens": 26960,
+            "cached_input_tokens": 23296,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 1299,
+            "reasoning_output_tokens": 289,
+            "total_tokens": 28259
+          },
+          {
+            "input_tokens": 28283,
+            "cached_input_tokens": 26368,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 181,
+            "reasoning_output_tokens": 38,
+            "total_tokens": 28464
+          },
+          {
+            "input_tokens": 28935,
+            "cached_input_tokens": 27392,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 1008,
+            "reasoning_output_tokens": 244,
+            "total_tokens": 29943
+          }
+        ],
+        "last_total_token_usage": {
+          "input_tokens": 126267,
+          "cached_input_tokens": 105216,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 3309,
+          "reasoning_output_tokens": 695,
+          "total_tokens": 129576
+        },
+        "completed_at": "2026-09-06T13:32:22.462Z",
+        "sum_of_model_responses": {
+          "input_tokens": 126267,
+          "cached_input_tokens": 105216,
+          "output_tokens": 3309,
+          "total_tokens": 129576
+        },
+        "matches_invocation_terminal": true
+      },
+      {
+        "turn_id": "01a076eb-b18b-7192-bc0a-6e3af926ffed",
+        "started_at": "2026-09-06T13:32:33.041Z",
+        "model_response_usage": [
+          {
+            "input_tokens": 33380,
+            "cached_input_tokens": 17152,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 360,
+            "reasoning_output_tokens": 39,
+            "total_tokens": 33740
+          },
+          {
+            "input_tokens": 37115,
+            "cached_input_tokens": 32512,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 709,
+            "reasoning_output_tokens": 91,
+            "total_tokens": 37824
+          },
+          {
+            "input_tokens": 37848,
+            "cached_input_tokens": 36608,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 219,
+            "reasoning_output_tokens": 86,
+            "total_tokens": 38067
+          },
+          {
+            "input_tokens": 38336,
+            "cached_input_tokens": 37632,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 784,
+            "reasoning_output_tokens": 67,
+            "total_tokens": 39120
+          }
+        ],
+        "last_total_token_usage": {
+          "input_tokens": 146679,
+          "cached_input_tokens": 123904,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 2072,
+          "reasoning_output_tokens": 283,
+          "total_tokens": 148751
+        },
+        "completed_at": "2026-09-06T13:33:11.024Z",
+        "sum_of_model_responses": {
+          "input_tokens": 146679,
+          "cached_input_tokens": 123904,
+          "output_tokens": 2072,
+          "total_tokens": 148751
+        },
+        "matches_invocation_terminal": true
+      }
+    ]
+  }
+}

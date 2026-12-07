@@ -1,0 +1,210 @@
+[
+  {
+    "patch": "01-model_invocation.py.patch",
+    "worktree": "agentteam-phase1-preflight/runs/phase2-experiment-harness-implementation/steps/STEP-0004-P2-02B/worktrees/WT-P2-02B-ATTEMPT-001",
+    "base": "92a3c2bc8d4a5d6882630b843cae349ff4bdec22",
+    "path": "experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/model_invocation.py",
+    "before": "350df7bbf65eaa1ca5665588979341122e5e1a07",
+    "after": "14ed0cd5885b049c35fbfd714dbfe26dd6775ca3"
+  },
+  {
+    "patch": "02-taskpack_author.py.patch",
+    "worktree": "agentteam-phase1-preflight/runs/phase2-experiment-harness-implementation/steps/STEP-0004-P2-02B/worktrees/WT-P2-02B-ATTEMPT-001",
+    "base": "92a3c2bc8d4a5d6882630b843cae349ff4bdec22",
+    "path": "experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/taskpack_author.py",
+    "before": "4ec5e2038d7620222d9c35619d8495a9c2b14c70",
+    "after": "6399115123863a07483080f2fa0ea95754cf5151"
+  },
+  {
+    "patch": "03-test_experiment_harness.py.patch",
+    "worktree": "agentteam-phase1-preflight/runs/phase2-experiment-harness-implementation/steps/STEP-0004-P2-02B/worktrees/WT-P2-02B-ATTEMPT-001",
+    "base": "92a3c2bc8d4a5d6882630b843cae349ff4bdec22",
+    "path": "experiments/native_agentteam_runtime/m0_runtime/tests/test_experiment_harness.py",
+    "before": "96ad520540e3c337fcea3111499aef78cbb30cd6",
+    "after": "baf2e729456098eb3f5ffe085228a876aa22b69c"
+  },
+  {
+    "patch": "04-experiment_sandbox.py.patch",
+    "worktree": "agentteam-phase1-preflight/runs/phase2-experiment-harness-implementation/steps/STEP-0004-P2-02B/worktrees/WT-P2-02B-ATTEMPT-001",
+    "base": "92a3c2bc8d4a5d6882630b843cae349ff4bdec22",
+    "path": "experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_sandbox.py",
+    "before": null,
+    "after": "b4fce5ce0595450ed116ad66514ba7a5ff5ed9ed"
+  },
+  {
+    "patch": "05-experiment_evaluation.schema.json.patch",
+    "worktree": "agentteam-phase1-preflight/runs/phase2-experiment-harness-implementation/steps/STEP-0004-P2-02B/worktrees/WT-P2-02B-ATTEMPT-001",
+    "base": "92a3c2bc8d4a5d6882630b843cae349ff4bdec22",
+    "path": "experiments/native_agentteam_runtime/schemas/experiment_evaluation.schema.json",
+    "before": null,
+    "after": "bf6c6c404d0422128b656ca123d637990a510906"
+  },
+  {
+    "patch": "06-experiment_modes.py.patch",
+    "worktree": "agentteam-phase1-preflight/runs/v7/phase2-experiment-harness-recovery/steps/STEP-0005-P2-05C/worktrees/WT-P2-05C-ATTEMPT-001",
+    "base": "e987f1084fbe1396163a9435415d07c2b1fa708e",
+    "path": "experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_modes.py",
+    "before": "64e7b0aab55f5d0599c4557ba75c2d3fe4d7019f",
+    "after": "c60c02ac84c3de3372b4364e26b11594e8fb5940"
+  },
+  {
+    "patch": "07-experiment_results.py.patch",
+    "worktree": "agentteam-phase1-preflight/runs/v7/phase2-experiment-harness-recovery/steps/STEP-0005-P2-05C/worktrees/WT-P2-05C-ATTEMPT-001",
+    "base": "e987f1084fbe1396163a9435415d07c2b1fa708e",
+    "path": "experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_results.py",
+    "before": "cf69efb10fdb7f853787306c26b3ec692988e1f8",
+    "after": "bbc92ef8eab1b27acf2875b959fcdb948a771f47"
+  },
+  {
+    "patch": "08-experiment_workspace.py.patch",
+    "worktree": "agentteam-phase1-preflight/runs/v7/phase2-experiment-harness-recovery/steps/STEP-0005-P2-05C/worktrees/WT-P2-05C-ATTEMPT-001",
+    "base": "e987f1084fbe1396163a9435415d07c2b1fa708e",
+    "path": "experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_workspace.py",
+    "before": "e6ae95915abfe273e77235fada2240bb40915b85",
+    "after": "22c896f6a4c3416b278bc3c736dbb85367194768"
+  },
+  {
+    "patch": "09-projection_db.py.patch",
+    "worktree": "agentteam-phase1-preflight/runs/v7/phase2-experiment-harness-recovery/steps/STEP-0005-P2-05C/worktrees/WT-P2-05C-ATTEMPT-001",
+    "base": "e987f1084fbe1396163a9435415d07c2b1fa708e",
+    "path": "experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/projection_db.py",
+    "before": "e14910d6b3b74afcdceab81e6f39e2847415091e",
+    "after": "2b6771e59e3afca85918d12c6e0f413f482bc51b"
+  },
+  {
+    "patch": "10-test_experiment_harness.py.patch",
+    "worktree": "agentteam-phase1-preflight/runs/v7/phase2-experiment-harness-recovery/steps/STEP-0005-P2-05C/worktrees/WT-P2-05C-ATTEMPT-001",
+    "base": "e987f1084fbe1396163a9435415d07c2b1fa708e",
+    "path": "experiments/native_agentteam_runtime/m0_runtime/tests/test_experiment_harness.py",
+    "before": "3c556892902fb7d459cd4c4b93dc9aedc66ff03e",
+    "after": "5019ba3c1f3e709bfcbf1e96121e159065ceb39b"
+  },
+  {
+    "patch": "11-experiment_clean_snapshot_cleanup.schema.json.patch",
+    "worktree": "agentteam-phase1-preflight/runs/v7/phase2-experiment-harness-recovery/steps/STEP-0005-P2-05C/worktrees/WT-P2-05C-ATTEMPT-001",
+    "base": "e987f1084fbe1396163a9435415d07c2b1fa708e",
+    "path": "experiments/native_agentteam_runtime/schemas/experiment_clean_snapshot_cleanup.schema.json",
+    "before": null,
+    "after": "6b2e454421dd3d8c8dd5fc28267d296fa0d353ff"
+  },
+  {
+    "patch": "12-experiment_modes.py.patch",
+    "worktree": "agentteam-phase1-preflight/runs/v7/phase2-experiment-harness-recovery/steps/STEP-0006-P2-05C/worktrees/WT-P2-05C-ATTEMPT-002",
+    "base": "e987f1084fbe1396163a9435415d07c2b1fa708e",
+    "path": "experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_modes.py",
+    "before": "64e7b0aab55f5d0599c4557ba75c2d3fe4d7019f",
+    "after": "c0d396c876645f44b1c1d84ecf57a63df5d3ab84"
+  },
+  {
+    "patch": "13-experiment_results.py.patch",
+    "worktree": "agentteam-phase1-preflight/runs/v7/phase2-experiment-harness-recovery/steps/STEP-0006-P2-05C/worktrees/WT-P2-05C-ATTEMPT-002",
+    "base": "e987f1084fbe1396163a9435415d07c2b1fa708e",
+    "path": "experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_results.py",
+    "before": "cf69efb10fdb7f853787306c26b3ec692988e1f8",
+    "after": "c9b81a2a8db7a29f85b9dffd8d157feafba3cc9b"
+  },
+  {
+    "patch": "14-experiment_workspace.py.patch",
+    "worktree": "agentteam-phase1-preflight/runs/v7/phase2-experiment-harness-recovery/steps/STEP-0006-P2-05C/worktrees/WT-P2-05C-ATTEMPT-002",
+    "base": "e987f1084fbe1396163a9435415d07c2b1fa708e",
+    "path": "experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_workspace.py",
+    "before": "e6ae95915abfe273e77235fada2240bb40915b85",
+    "after": "49028715908a92eea17c39cd67620f43b248a05a"
+  },
+  {
+    "patch": "15-projection_db.py.patch",
+    "worktree": "agentteam-phase1-preflight/runs/v7/phase2-experiment-harness-recovery/steps/STEP-0006-P2-05C/worktrees/WT-P2-05C-ATTEMPT-002",
+    "base": "e987f1084fbe1396163a9435415d07c2b1fa708e",
+    "path": "experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/projection_db.py",
+    "before": "e14910d6b3b74afcdceab81e6f39e2847415091e",
+    "after": "dd4cf49248d44afaecc58062f97cc71bc93124bd"
+  },
+  {
+    "patch": "16-test_experiment_harness.py.patch",
+    "worktree": "agentteam-phase1-preflight/runs/v7/phase2-experiment-harness-recovery/steps/STEP-0006-P2-05C/worktrees/WT-P2-05C-ATTEMPT-002",
+    "base": "e987f1084fbe1396163a9435415d07c2b1fa708e",
+    "path": "experiments/native_agentteam_runtime/m0_runtime/tests/test_experiment_harness.py",
+    "before": "3c556892902fb7d459cd4c4b93dc9aedc66ff03e",
+    "after": "8e45827a4aabed8ce585d29fc9c279fb12979f95"
+  },
+  {
+    "patch": "17-experiment_clean_snapshot_cleanup.schema.json.patch",
+    "worktree": "agentteam-phase1-preflight/runs/v7/phase2-experiment-harness-recovery/steps/STEP-0006-P2-05C/worktrees/WT-P2-05C-ATTEMPT-002",
+    "base": "e987f1084fbe1396163a9435415d07c2b1fa708e",
+    "path": "experiments/native_agentteam_runtime/schemas/experiment_clean_snapshot_cleanup.schema.json",
+    "before": null,
+    "after": "cb70e6201baad4bc658f38f08b67f4b5f8bb28b4"
+  },
+  {
+    "patch": "18-agentteam.py.patch",
+    "worktree": "long-cycle-dogfood-v2-recovery/runs/long-cycle-dogfood-v2-recovery/steps/STEP-0001-TASK-LONG-CYCLE-DOGFOOD-V1-002/worktrees/WT-TASK-LONG-CYCLE-DOGFOOD-V1-002-ATTEMPT-001",
+    "base": "b31730487ff68f2d3565083b3b0a109a882167fd",
+    "path": "experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/agentteam.py",
+    "before": "e313c10bf3871d204ca3b171478e1ed4089e8a9b",
+    "after": "2285b7a044450ee3450c832274ae4d113e43391c"
+  },
+  {
+    "patch": "19-taskpack_test_cases_pursue.py.patch",
+    "worktree": "long-cycle-dogfood-v2-recovery/runs/long-cycle-dogfood-v2-recovery/steps/STEP-0001-TASK-LONG-CYCLE-DOGFOOD-V1-002/worktrees/WT-TASK-LONG-CYCLE-DOGFOOD-V1-002-ATTEMPT-001",
+    "base": "b31730487ff68f2d3565083b3b0a109a882167fd",
+    "path": "experiments/native_agentteam_runtime/m0_runtime/tests/taskpack_test_cases_pursue.py",
+    "before": "51397070fb32a5e9dae535e38bb97683160a6274",
+    "after": "bed996b72de8838da82cd40993eb49eca73e1386"
+  },
+  {
+    "patch": "20-model_invocation.py.patch",
+    "worktree": "agentteam-phase1-preflight/runs/phase2-p2-03b-safe-boundaries-r2/steps/STEP-0002-TASK-PHASE2_P2_03B_SAFE_BOUNDARIES_R2-002/worktrees/WT-TASK-PHASE2_P2_03B_SAFE_BOUNDARIES_R2-002-ATTEMPT-001",
+    "base": "c3a9b9b5c086be775be317201116f0a0186b5134",
+    "path": "experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/model_invocation.py",
+    "before": "0bead38aeb353209bae3c946e9bb8d4c08bacd00",
+    "after": "c3b1f0311ab3a00668a006032f8b2770878b188d"
+  },
+  {
+    "patch": "21-test_experiment_harness.py.patch",
+    "worktree": "agentteam-phase1-preflight/runs/phase2-p2-03b-safe-boundaries-r2/steps/STEP-0002-TASK-PHASE2_P2_03B_SAFE_BOUNDARIES_R2-002/worktrees/WT-TASK-PHASE2_P2_03B_SAFE_BOUNDARIES_R2-002-ATTEMPT-001",
+    "base": "c3a9b9b5c086be775be317201116f0a0186b5134",
+    "path": "experiments/native_agentteam_runtime/m0_runtime/tests/test_experiment_harness.py",
+    "before": "5575d2d3ace571607f35619de1aeabaa35b4b633",
+    "after": "ace3b03135460d9be531cd92b9a0ff0f3d09937e"
+  },
+  {
+    "patch": "22-experiment_controller.py.patch",
+    "worktree": "agentteam-phase1-preflight/runs/phase2-p2-03b-safe-boundaries-r2/steps/STEP-0002-TASK-PHASE2_P2_03B_SAFE_BOUNDARIES_R2-002/worktrees/WT-TASK-PHASE2_P2_03B_SAFE_BOUNDARIES_R2-002-ATTEMPT-001",
+    "base": "c3a9b9b5c086be775be317201116f0a0186b5134",
+    "path": "experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_controller.py",
+    "before": null,
+    "after": "7109e210f71b3fc352460ecd478efa3e4a63d849"
+  },
+  {
+    "patch": "23-two_phase_scheduler.py.patch",
+    "worktree": "agentteam-phase1-preflight/runs/phase2-p2-03b-scheduler-safe-boundaries/steps/STEP-0002-TASK-PHASE2_P2_03B_SCHEDULER_SAFE_BOUNDARIES-001/worktrees/WT-TASK-PHASE2_P2_03B_SCHEDULER_SAFE_BOUNDARIES-001-ATTEMPT-001",
+    "base": "c379d3ea549fb36d7c69b59a59b0e2d004c036d9",
+    "path": "experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/two_phase_scheduler.py",
+    "before": "9924838ef01d6b284f317d13e2a4d3fa6641e8fa",
+    "after": "207ddcc602517d33dd222f019b865df3332c4f88"
+  },
+  {
+    "patch": "24-test_experiment_harness.py.patch",
+    "worktree": "agentteam-phase1-preflight/runs/phase2-p2-03b-scheduler-safe-boundaries/steps/STEP-0002-TASK-PHASE2_P2_03B_SCHEDULER_SAFE_BOUNDARIES-001/worktrees/WT-TASK-PHASE2_P2_03B_SCHEDULER_SAFE_BOUNDARIES-001-ATTEMPT-001",
+    "base": "c379d3ea549fb36d7c69b59a59b0e2d004c036d9",
+    "path": "experiments/native_agentteam_runtime/m0_runtime/tests/test_experiment_harness.py",
+    "before": "400b941699478fd63917494a5feac3d7739c5b25",
+    "after": "8e9690435cc0a407820bef8e253221808678758e"
+  },
+  {
+    "patch": "25-two_phase_scheduler.py.patch",
+    "worktree": "agentteam-phase1-preflight/runs/pre01-verified-dependency-dispatch/steps/STEP-0001-TASK-PRE01-VERIFIED-DEPENDENCY-DISPATCH-001/worktrees/WT-TASK-PRE01-VERIFIED-DEPENDENCY-DISPATCH-001-ATTEMPT-001",
+    "base": "96aefa3025d15141309725b345fee486b66eb1ec",
+    "path": "experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/two_phase_scheduler.py",
+    "before": "4a142bef9f371c1a180552bfbb4bdbfcb7670d31",
+    "after": "1334ee2bc5c7d777c4cf03aaef30da8d88cfb400"
+  },
+  {
+    "patch": "26-test_m0_runtime.py.patch",
+    "worktree": "agentteam-phase1-preflight/runs/pre01-verified-dependency-dispatch/steps/STEP-0001-TASK-PRE01-VERIFIED-DEPENDENCY-DISPATCH-001/worktrees/WT-TASK-PRE01-VERIFIED-DEPENDENCY-DISPATCH-001-ATTEMPT-001",
+    "base": "96aefa3025d15141309725b345fee486b66eb1ec",
+    "path": "experiments/native_agentteam_runtime/m0_runtime/tests/test_m0_runtime.py",
+    "before": "93100c6de5258ed4ced637f8a57c32ab6d46392d",
+    "after": "ea01c2d1677448b607e428178d02a36eeba4e549"
+  }
+]

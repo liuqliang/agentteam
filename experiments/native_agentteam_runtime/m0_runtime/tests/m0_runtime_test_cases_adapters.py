@@ -1097,14 +1097,17 @@ class AdaptersMixin:
             "/tmp/result.json",
         )
 
-        self.assertEqual(command[0:3], ["codex", "exec", "resume"])
+        self.assertEqual(command[:2], ["codex", "exec"])
+        self.assertIn("resume", command)
+        self.assertIn("-C", command[:command.index("resume")])
+        self.assertIn("-s", command[:command.index("resume")])
         self.assertIn("SESSION-123", command)
         self.assertEqual(_arg_value(command, "-m"), "medium")
         self.assertIn("--json", command)
         self.assertEqual(_arg_value(command, "--output-last-message"), "/tmp/result.json")
         self.assertEqual(command[-1], "-")
-        self.assertNotIn("-C", command)
-        self.assertNotIn("-s", command)
+        self.assertEqual(_arg_value(command, "-C"), "/tmp/worktree")
+        self.assertEqual(_arg_value(command, "-s"), "workspace-write")
 
 
     def test_cli_can_run_codex_runtime_adapter_command(self):

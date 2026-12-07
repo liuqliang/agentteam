@@ -5,6 +5,97 @@ except ImportError:
 
 
 class ContractsMixin:
+    def test_phased_verification_runtime_args_preserve_both_commands(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            drafts = root / "drafts"
+            frozen_root = root / "frozen"
+            run_root = root / "runs"
+            _init_repo(repo)
+            result = draft_taskpack_files(
+                project_root=repo,
+                goal="Implement one bounded change.",
+                draft_root=drafts,
+                taskpack_id="phased-runtime-args",
+                write_scope=["src/"],
+                role_routing=False,
+            )
+            taskpack_dir = Path(result["taskpack_dir"])
+            taskpack = json.loads(
+                (taskpack_dir / "taskpack.yaml").read_text(encoding="utf-8")
+            )
+            backlog = json.loads(
+                (taskpack_dir / "backlog.json").read_text(encoding="utf-8")
+            )
+            taskpack["semantic_authority"] = {
+                "schema_version": "taskpack_semantic_authority.v1",
+                "requirements": [
+                    {
+                        "requirement_id": "REQ-001",
+                        "statement": "Implement one bounded change.",
+                        "source_refs": ["taskpack.original_goal"],
+                    }
+                ],
+                "semantic_gaps": [],
+            }
+            item = backlog["items"][0]
+            item["requirement_ids"] = ["REQ-001"]
+            item["acceptance_criteria"] = ["Focused and final checks pass."]
+            item["acceptance_bindings"] = [
+                {
+                    "criterion": "Focused and final checks pass.",
+                    "requirement_ids": ["REQ-001"],
+                }
+            ]
+            item["task_delta_verification_command"] = [
+                "python3",
+                "-m",
+                "unittest",
+                "tests.test_focused",
+            ]
+            verification = {
+                "verification_schema_version": "taskpack_verification.v2",
+                "task_delta": {
+                    "command": ["python3", "-m", "compileall", "src"]
+                },
+                "final_candidate": {
+                    "command": ["python3", "-m", "unittest", "discover"]
+                },
+            }
+            (taskpack_dir / "taskpack.yaml").write_text(
+                json.dumps(taskpack, sort_keys=True), encoding="utf-8"
+            )
+            (taskpack_dir / "backlog.json").write_text(
+                json.dumps(backlog, sort_keys=True), encoding="utf-8"
+            )
+            (taskpack_dir / "verification.json").write_text(
+                json.dumps(verification, sort_keys=True), encoding="utf-8"
+            )
+            frozen = freeze_taskpack(taskpack_dir, frozen_root)
+
+            args = build_taskpack_runtime_args(
+                frozen["frozen_taskpack_dir"],
+                run_root=run_root,
+                daemon=True,
+            )
+
+            self.assertEqual(
+                json.loads(
+                    _arg_value(args, "--integration-verification-command-json")
+                ),
+                ["python3", "-m", "compileall", "src"],
+            )
+            self.assertEqual(
+                json.loads(
+                    _arg_value(
+                        args,
+                        "--final-candidate-verification-command-json",
+                    )
+                ),
+                ["python3", "-m", "unittest", "discover"],
+            )
+
     def test_submit_args_upgrade_legacy_native_runtime_default_verification(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -672,6 +763,17 @@ class ContractsMixin:
                 risk_target="L1",
             )
 
+            # Controller-invented mapping is retained only by the explicit legacy contract.
+            legacy = load_taskpack(result["taskpack_dir"])
+            legacy["backlog"]["task_graph_schema_version"] = "task_graph.v1"
+            legacy["backlog"].pop("requirement_delivery")
+            legacy["taskpack"].pop("semantic_authority")
+            for task in legacy["backlog"]["items"]:
+                for field in taskpack_module.TASKPACK_TASK_GRAPH_TASK_FIELDS:
+                    task.pop(field, None)
+            _write_json(Path(result["taskpack_dir"]) / "taskpack.yaml", legacy["taskpack"])
+            _write_json(Path(result["taskpack_dir"]) / "backlog.json", legacy["backlog"])
+
             binding = taskpack_module.satisfy_repo_map_with_controller_handoff(
                 result["taskpack_dir"],
                 implementation_risk_target="L2",
@@ -690,6 +792,8 @@ class ContractsMixin:
                 if item["required_role"] == "implementation_worker"
             )
             self.assertTrue(binding["created_producer"])
+            self.assertEqual(loaded["backlog"]["task_graph_schema_version"], "task_graph.v1")
+            self.assertNotIn("requirement_delivery", loaded["backlog"])
             self.assertEqual(binding["removed_task_count"], 0)
             self.assertEqual(producer["required_role"], "repo_map_agent")
             self.assertEqual(producer["backlog_status"], "done")
@@ -917,6 +1021,26 @@ class ContractsMixin:
 
             self.assertIn("semantic authoring required before runtime launch", str(raised.exception))
             self.assertFalse((run_root / "runtime-semantic-skeleton").exists())
+
+    def test_semantic_architecture_task_can_satisfy_semantic_authoring_gate(self):
+        loaded = {
+            "taskpack": {
+                "taskpack_id": "semantic-resolution",
+                "semantic_authoring_required": True,
+            },
+            "backlog": {
+                "items": [
+                    {
+                        "task_id": "TASK-SEMANTIC",
+                        "required_role": "semantic_architecture_agent",
+                        "semantic_authoring_required": True,
+                        "blockers": [],
+                    }
+                ]
+            },
+        }
+
+        taskpack_module._raise_if_semantic_authoring_required_for_runtime(loaded)
 
 
     def test_build_taskpack_runtime_args_honors_mapped_companion_files(self):

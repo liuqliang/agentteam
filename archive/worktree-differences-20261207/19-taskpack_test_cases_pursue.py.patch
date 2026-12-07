@@ -1,0 +1,300 @@
+diff --git a/experiments/native_agentteam_runtime/m0_runtime/tests/taskpack_test_cases_pursue.py b/experiments/native_agentteam_runtime/m0_runtime/tests/taskpack_test_cases_pursue.py
+index 51397070fb32a5e9dae535e38bb97683160a6274..bed996b72de8838da82cd40993eb49eca73e1386 100644
+--- a/experiments/native_agentteam_runtime/m0_runtime/tests/taskpack_test_cases_pursue.py
++++ b/experiments/native_agentteam_runtime/m0_runtime/tests/taskpack_test_cases_pursue.py
+@@ -345,6 +345,35 @@ class PursueMixin:
+             ),
+             "stopped",
+         )
++        recap = agentteam_module._build_pursue_recap(
++            pursue_id="pursue-loop",
++            goal="Improve the project.",
++            max_rounds=3,
++            rounds=[
++                {
++                    "round": 1,
++                    "taskpack_id": "pursue-loop",
++                    "run_dir": "/tmp/agentteam-work/runs/pursue-loop",
++                }
++            ],
++            stop_reason="stopped",
++            work_root="/tmp/agentteam-work",
++        )
++        self.assertEqual(
++            recap["operator_next_action"],
++            "agentteam continue --run-dir /tmp/agentteam-work/runs/pursue-loop",
++        )
++        self.assertEqual(
++            recap["recovery_commands"],
++            {
++                "continue_latest_run": (
++                    "agentteam continue --run-dir /tmp/agentteam-work/runs/pursue-loop"
++                ),
++                "resume_parent_loop": (
++                    "agentteam pursue --resume --taskpack-id pursue-loop"
++                ),
++            },
++        )
+         self.assertEqual(
+             _pursue_stop_reason(
+                 {
+@@ -359,6 +388,259 @@ class PursueMixin:
+         )
+ 
+ 
++    def test_pursue_resume_continues_at_next_round_without_repeating_completed_runs(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            tmp_path = Path(tmp)
++            work_root = tmp_path / "agentteam-work"
++            pursue_root = work_root / "pursue"
++            runs_root = work_root / "runs"
++            round_one_dir = runs_root / "pursue-loop"
++            round_two_dir = runs_root / "pursue-loop-r2"
++            round_one_dir.mkdir(parents=True)
++            round_two_dir.mkdir(parents=True)
++            round_one_report = round_one_dir / "reports" / "final_report.md"
++            round_two_report = round_two_dir / "reports" / "final_report.md"
++            memory_path = pursue_root / "pursue-loop-goal-memory.json"
++            rounds = [
++                {
++                    "round": 1,
++                    "taskpack_id": "pursue-loop",
++                    "status": "completed",
++                    "run_status": "completed",
++                    "blocked_count": 0,
++                    "report_path": str(round_one_report),
++                    "run_dir": str(round_one_dir.resolve()),
++                },
++                {
++                    "round": 2,
++                    "taskpack_id": "pursue-loop-r2",
++                    "status": "stopped",
++                    "run_status": "stopped",
++                    "blocked_count": 0,
++                    "report_path": str(round_two_report),
++                    "run_dir": str(round_two_dir.resolve()),
++                },
++            ]
++            _write_json(
++                memory_path,
++                {
++                    "memory_schema_version": "goal_memory.v1",
++                    "pursue_id": "pursue-loop",
++                    "original_goal": "Improve the project.",
++                    "work_root": str(work_root.resolve()),
++                    "rounds_completed": 2,
++                    "latest_taskpack_id": "pursue-loop-r2",
++                    "latest_run_ids": ["pursue-loop", "pursue-loop-r2"],
++                    "current_next_step": "Implement the next bounded repair.",
++                    "follow_up_queue": [],
++                    "round_history": rounds,
++                    "blocked_reasons": [],
++                    "limits": {
++                        "max_round_history": 5,
++                        "max_text_chars": 480,
++                        "max_queue_items": 5,
++                        "max_memory_json_chars": 12000,
++                    },
++                },
++            )
++            _write_json(
++                pursue_root / "pursue-loop.json",
++                {
++                    "recap_schema_version": "pursue_recap.v1",
++                    "pursue_id": "pursue-loop",
++                    "pursue_status": "stopped",
++                    "goal": "Improve the project.",
++                    "work_root": str(work_root.resolve()),
++                    "rounds_completed": 2,
++                    "max_rounds": 3,
++                    "stop_reason": "stopped",
++                    "latest_taskpack_id": "pursue-loop-r2",
++                    "latest_report_path": str(round_two_report),
++                    "goal_memory_path": str(memory_path.resolve()),
++                    "runs": rounds,
++                },
++            )
++            submitted = []
++            originals = {
++                "_submit_args_from_profile": agentteam_module._submit_args_from_profile,
++                "_handle_submit": agentteam_module._handle_submit,
++                "build_run_completion_report": agentteam_module.build_run_completion_report,
++                "_pursue_follow_up_queue_summary": agentteam_module._pursue_follow_up_queue_summary,
++            }
++
++            def fake_submit_args_from_profile(args, project_root, profile):
++                return SimpleNamespace()
++
++            def fake_handle_submit(submit_args):
++                submitted.append(
++                    {
++                        "taskpack_id": submit_args.taskpack_id,
++                        "initial_integration_base_ref": submit_args.initial_integration_base_ref,
++                    }
++                )
++                return {
++                    "status": "completed",
++                    "taskpack_id": submit_args.taskpack_id,
++                    "report": {
++                        "run_status": "completed",
++                        "blocked_count": 0,
++                        "completion_summary": {
++                            "follow_up_recommendation": {"action": "integrate"}
++                        },
++                    },
++                }
++
++            def fake_build_run_completion_report(run_dir, **kwargs):
++                run_id = Path(run_dir).name
++                if run_id == "pursue-loop-r2":
++                    return {
++                        "run_id": run_id,
++                        "run_status": "completed",
++                        "blocked_count": 0,
++                        "report_path": str(round_two_report),
++                        "integration_baseline": {"head_sha": "round-two-head"},
++                        "completion_summary": {
++                            "next_steps": ["Implement the next bounded repair."],
++                            "follow_up_recommendation": {"action": "next"},
++                        },
++                    }
++                self.assertEqual(run_id, "pursue-loop-r3")
++                return {
++                    "run_id": run_id,
++                    "run_status": "completed",
++                    "blocked_count": 0,
++                    "report_path": str(runs_root / run_id / "reports" / "final_report.md"),
++                    "integration_baseline": {"head_sha": "round-three-head"},
++                    "completion_summary": {
++                        "follow_up_recommendation": {"action": "integrate"}
++                    },
++                }
++
++            def fake_queue_summary(**kwargs):
++                return {
++                    "queue_status": "ready",
++                    "next_goal": "Implement the next bounded repair.",
++                }
++
++            try:
++                agentteam_module._submit_args_from_profile = fake_submit_args_from_profile
++                agentteam_module._handle_submit = fake_handle_submit
++                agentteam_module.build_run_completion_report = fake_build_run_completion_report
++                agentteam_module._pursue_follow_up_queue_summary = fake_queue_summary
++                result = agentteam_module._run_pursue_loop(
++                    SimpleNamespace(
++                        work_root=str(work_root),
++                        taskpack_id="pursue-loop",
++                        goal=None,
++                        json=True,
++                        resume=True,
++                        allow_review_gate_follow_up=False,
++                    ),
++                    project_root=tmp_path / "repo",
++                    profile={"work_root": str(work_root), "project_key": "pursue-project"},
++                    goal="Improve the project.",
++                    max_rounds=3,
++                )
++            finally:
++                for name, value in originals.items():
++                    setattr(agentteam_module, name, value)
++
++            self.assertEqual(
++                submitted,
++                [
++                    {
++                        "taskpack_id": "pursue-loop-r3",
++                        "initial_integration_base_ref": "round-two-head",
++                    }
++                ],
++            )
++            self.assertEqual(result["rounds_completed"], 3)
++            self.assertEqual(
++                [item["taskpack_id"] for item in result["runs"]],
++                ["pursue-loop", "pursue-loop-r2", "pursue-loop-r3"],
++            )
++            self.assertEqual(result["recovery"]["rounds_before_resume"], 2)
++            self.assertEqual(result["recovery"]["repeated_completed_rounds"], 0)
++            persisted = json.loads(
++                Path(result["pursue_recap_path"]).read_text(encoding="utf-8")
++            )
++            self.assertEqual(persisted["recovery"], result["recovery"])
++
++
++    def test_pursue_resume_fails_closed_until_latest_run_is_continued(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            tmp_path = Path(tmp)
++            work_root = tmp_path / "agentteam-work"
++            run_dir = work_root / "runs" / "pursue-loop"
++            run_dir.mkdir(parents=True)
++            report_path = run_dir / "reports" / "final_report.md"
++            memory_path = work_root / "pursue" / "pursue-loop-goal-memory.json"
++            round_record = {
++                "round": 1,
++                "taskpack_id": "pursue-loop",
++                "status": "stopped",
++                "run_status": "stopped",
++                "blocked_count": 0,
++                "report_path": str(report_path),
++                "run_dir": str(run_dir.resolve()),
++            }
++            _write_json(
++                memory_path,
++                {
++                    "pursue_id": "pursue-loop",
++                    "work_root": str(work_root.resolve()),
++                    "rounds_completed": 1,
++                    "latest_taskpack_id": "pursue-loop",
++                },
++            )
++            _write_json(
++                work_root / "pursue" / "pursue-loop.json",
++                {
++                    "pursue_id": "pursue-loop",
++                    "pursue_status": "stopped",
++                    "goal": "Improve the project.",
++                    "work_root": str(work_root.resolve()),
++                    "rounds_completed": 1,
++                    "max_rounds": 2,
++                    "stop_reason": "stopped",
++                    "latest_taskpack_id": "pursue-loop",
++                    "latest_report_path": str(report_path),
++                    "goal_memory_path": str(memory_path.resolve()),
++                    "runs": [round_record],
++                },
++            )
++            original = agentteam_module.build_run_completion_report
++            try:
++                agentteam_module.build_run_completion_report = lambda *args, **kwargs: {
++                    "run_id": "pursue-loop",
++                    "run_status": "stopped",
++                    "blocked_count": 0,
++                    "report_path": str(report_path),
++                    "completion_summary": {},
++                }
++                with self.assertRaises(agentteam_module.AgentTeamCliError) as raised:
++                    agentteam_module._run_pursue_loop(
++                        SimpleNamespace(
++                            work_root=str(work_root),
++                            taskpack_id="pursue-loop",
++                            resume=True,
++                            allow_review_gate_follow_up=True,
++                        ),
++                        project_root=tmp_path / "repo",
++                        profile={"work_root": str(work_root), "project_key": "pursue-project"},
++                        goal="Improve the project.",
++                        max_rounds=2,
++                    )
++            finally:
++                agentteam_module.build_run_completion_report = original
++
++            self.assertIn("still stopped", str(raised.exception))
++            self.assertEqual(
++                raised.exception.details["next_command"],
++                f"agentteam continue --run-dir {run_dir.resolve()}",
++            )
++
++
+     def test_pursue_loop_passes_previous_baseline_head_to_next_round(self):
+         with tempfile.TemporaryDirectory() as tmp:
+             work_root = Path(tmp) / "agentteam-work"

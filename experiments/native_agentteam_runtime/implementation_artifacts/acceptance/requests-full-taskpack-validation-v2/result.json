@@ -1,0 +1,168 @@
+{
+  "schema_version": "requests_full_taskpack_validation.v2",
+  "status": "mechanism_validated_candidate_rejected",
+  "executed_at": "2026-08-21",
+  "evaluated_at": "2026-08-22",
+  "instance_id": "psf__requests_v2.4.0_v2.4.1",
+  "source": {
+    "commit": "95161ed313db11296c3bd473336340dbb19bb347",
+    "tree": "ad6b385fee1424258097703f8d4a2a6a587e10a0"
+  },
+  "semantic_authority": {
+    "preflight_sha256": "4076f31a43353e06bacbe69fc4598ce74c9b44c0ff68d7d1f9d99698bb9817fc",
+    "resolution_sha256": "29eaeabe71386744f62313803392c46c496f0849b3ec12b92ab99b5ef4808783",
+    "decision_id": "DEC-REQUESTS-241-SECURITY-EXTRA-001"
+  },
+  "frozen_taskpacks": [
+    {
+      "taskpack_id": "requests-2-4-1-semantic-preflight-v3",
+      "manifest_digest_sha256": "4ae4ac34dfd3fc639d031d86114941ef25bce95e399bcc9596277f1ffbeccfeb",
+      "path": "frozen-taskpacks/semantic-preflight-v3"
+    },
+    {
+      "taskpack_id": "requests-2-4-1-v2-longrun-v2",
+      "manifest_digest_sha256": "b0b6c6ae87a700f2150128fb0afe761a9487801200d13becd1084daef0cb92e1",
+      "path": "frozen-taskpacks/implementation-v2"
+    },
+    {
+      "taskpack_id": "requests-2-4-1-v2-recovery-v3",
+      "manifest_digest_sha256": "8ea707e90afa36558ff8b3bb95ec8de580350b6f2d687239c31e61548f5ac7d1",
+      "path": "frozen-taskpacks/recovery-v3"
+    }
+  ],
+  "runs": [
+    {
+      "run_id": "requests-2-4-1-semantic-preflight-v3",
+      "status": "controller_rejected_output_contract",
+      "wall_time_seconds": 318,
+      "model_invocations": 1,
+      "usage": {
+        "input_tokens": 491336,
+        "cached_input_tokens": 435456,
+        "output_tokens": 14556,
+        "reasoning_tokens": 2975,
+        "total_tokens": 505892
+      },
+      "finding": "The semantic report was complete and operator-reviewed, but the then-current controller rejected its non-strict changed_files envelope."
+    },
+    {
+      "run_id": "requests-2-4-1-v2-longrun-v1",
+      "status": "controller_language_false_rejection",
+      "wall_time_seconds": 121,
+      "model_invocations": 1,
+      "usage": {
+        "input_tokens": 253400,
+        "cached_input_tokens": 201984,
+        "output_tokens": 5074,
+        "reasoning_tokens": 395,
+        "total_tokens": 258474
+      },
+      "finding": "A valid repo-map handoff was rejected because a literal repo_commit metric did not contain Chinese text."
+    },
+    {
+      "run_id": "requests-2-4-1-v2-longrun-v2",
+      "status": "partially_integrated_controller_language_false_rejection",
+      "wall_time_seconds": 1242,
+      "model_invocations": 4,
+      "completed_tasks": [
+        "TASK-REPO-MAP",
+        "TASK-PROTOCOL-ERROR",
+        "TASK-REDIRECT-CYCLE"
+      ],
+      "blocked_tasks": [
+        "TASK-SECURITY-EXTRAS"
+      ],
+      "usage": {
+        "input_tokens": 1203227,
+        "cached_input_tokens": 999936,
+        "output_tokens": 30873,
+        "reasoning_tokens": 8019,
+        "total_tokens": 1234100
+      },
+      "finding": "The security patch and evidence were valid, but the controller rejected the literal command result 'git diff --check exit 0.' as English prose."
+    },
+    {
+      "run_id": "requests-2-4-1-v2-recovery-v3",
+      "status": "completed",
+      "wall_time_seconds": 183,
+      "model_invocations": 2,
+      "implementation_tasks": 1,
+      "independent_reviews": 1,
+      "blocked_tasks": 0,
+      "usage": {
+        "input_tokens": 494948,
+        "cached_input_tokens": 418304,
+        "output_tokens": 7882,
+        "reasoning_tokens": 2666,
+        "total_tokens": 502830
+      },
+      "strict_public_verification": "passed",
+      "review_recommendation": "accept",
+      "review_scope_limitation": "The recovery reviewer covered only the security task delta from the current run, not the inherited adapter and redirect deltas."
+    }
+  ],
+  "authoring_usage": {
+    "model_invocations": 3,
+    "input_tokens": 616318,
+    "cached_input_tokens": 512768,
+    "output_tokens": 19601,
+    "reasoning_tokens": 3378,
+    "total_tokens": 635919,
+    "stages": [
+      {
+        "stage": "semantic_taskpack_author_invalid_v2",
+        "total_tokens": 138261
+      },
+      {
+        "stage": "semantic_taskpack_author_v3",
+        "total_tokens": 183909
+      },
+      {
+        "stage": "implementation_taskpack_author_v1",
+        "total_tokens": 313749
+      }
+    ]
+  },
+  "experiment_usage": {
+    "model_invocations": 11,
+    "input_tokens": 3059229,
+    "cached_input_tokens": 2568448,
+    "output_tokens": 77986,
+    "reasoning_tokens": 17433,
+    "total_tokens": 3137215
+  },
+  "candidate": {
+    "patch_path": "candidate.patch",
+    "patch_sha256": "d0d4e0530cb795f53c6e2db718e513e0059045fc9301fb77e9611ac8744e57fd",
+    "changed_files": [
+      "requests/adapters.py",
+      "requests/sessions.py",
+      "setup.py"
+    ],
+    "public_verification": "passed"
+  },
+  "official_evaluation": {
+    "status": "completed",
+    "resolved": false,
+    "patch_applied": true,
+    "f2p_success": 1,
+    "f2p_total": 2,
+    "p2p_success": 129,
+    "p2p_total": 136,
+    "swe_style_partial_score": 0.639706,
+    "wall_time_seconds": 76.90249603800476,
+    "evaluator_sha256": "6dd1361a68096c2c4c0532be054ee8cf50532dea8508a3c9d96453beea7a8219",
+    "image_manifest_digest": "sha256:c768b34d5596f879d80f052e609d1ebc13338245d8331266ef7af26b29b9cccf",
+    "report_sha256": "aee55e66bfaeb8f32dd0ffe388de89529d812fd66e54ff35f915c5a8c11bf773"
+  },
+  "acceptance": {
+    "parallel_worker_execution": "passed",
+    "serial_verified_integration": "passed",
+    "repo_map_reuse_across_runs": "passed",
+    "provider_usage_coverage": "passed",
+    "public_final_verification": "passed",
+    "complete_cross_run_milestone_review": "failed",
+    "official_candidate_correctness": "failed",
+    "target_source_merged_or_pushed": false
+  }
+}

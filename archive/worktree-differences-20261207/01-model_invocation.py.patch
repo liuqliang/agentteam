@@ -1,0 +1,211 @@
+diff --git a/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/model_invocation.py b/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/model_invocation.py
+index 350df7bbf65eaa1ca5665588979341122e5e1a07..14ed0cd5885b049c35fbfd714dbfe26dd6775ca3 100644
+--- a/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/model_invocation.py
++++ b/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/model_invocation.py
+@@ -933,13 +933,49 @@ class ModelInvocationCall:
+         progress_interval_seconds=30.0,
+     ):
+         command = list(command)
++        environment = None
++        sandbox_descriptor = self.lifecycle.context.get(
++            "experiment_sandbox_descriptor"
++        )
++        if sandbox_descriptor is not None:
++            try:
++                from .experiment_sandbox import (
++                    ExperimentSandboxError,
++                    ExperimentSandboxUnavailable,
++                    prepare_provider_launch,
++                )
++
++                prepared = prepare_provider_launch(
++                    sandbox_descriptor,
++                    command,
++                    cwd=cwd,
++                )
++            except ExperimentSandboxUnavailable as exc:
++                raise ModelInvocationUnavailable(
++                    f"experiment provider namespace unavailable: {exc}"
++                ) from exc
++            except ExperimentSandboxError as exc:
++                raise ModelInvocationIntegrityError(
++                    f"invalid experiment provider namespace: {exc}"
++                ) from exc
++            command = list(prepared.command)
++            cwd = prepared.cwd
++            environment = dict(prepared.environment)
++            self.lifecycle.context["experiment_sandbox_policy_sha256"] = (
++                prepared.policy_sha256
++            )
+         if self.supported:
++            runner_arguments = {
++                "cwd": cwd,
++                "input_text": input_text,
++                "timeout_seconds": timeout_seconds,
++            }
++            if environment is not None:
++                runner_arguments["environment"] = environment
+             runner = self.systemd_runner_factory(
+                 self.lifecycle,
+                 command,
+-                cwd=cwd,
+-                input_text=input_text,
+-                timeout_seconds=timeout_seconds,
++                **runner_arguments,
+             )
+             self.execution_group = runner
+             identity = runner.prepare()
+@@ -961,6 +997,7 @@ class ModelInvocationCall:
+             cwd=cwd,
+             input_text=input_text,
+             timeout_seconds=timeout_seconds,
++            environment=environment,
+             progress_callback=progress_callback,
+             progress_interval_seconds=progress_interval_seconds,
+         )
+@@ -989,6 +1026,7 @@ class SystemdGatedExecution:
+         cwd,
+         input_text,
+         timeout_seconds,
++        environment=None,
+         command_runner=None,
+     ):
+         if not sys.platform.startswith("linux"):
+@@ -1004,6 +1042,7 @@ class SystemdGatedExecution:
+         self.cwd = str(cwd)
+         self.input_text = str(input_text)
+         self.timeout_seconds = timeout_seconds
++        self.environment = _validated_process_environment(environment)
+         self.command_runner = command_runner or subprocess.run
+         digest = hashlib.sha256(
+             lifecycle.invocation_id.encode("utf-8")
+@@ -1035,6 +1074,8 @@ class SystemdGatedExecution:
+             ).hexdigest(),
+             "max_stream_bytes": MAX_PROVIDER_STREAM_BYTES,
+         }
++        if self.environment is not None:
++            spec["environment"] = self.environment
+         _exclusive_publish_json(self.spec_path, spec)
+         module_path = str(Path(__file__).resolve())
+         self._checked_command(
+@@ -1549,6 +1590,9 @@ def invocation_context_from_message(message, *, model=None, backend="codex"):
+         ),
+         "previous_provider_turn_id": payload.get("previous_provider_turn_id"),
+         "previous_invocation_id": payload.get("previous_invocation_id"),
++        "experiment_sandbox_descriptor": payload.get(
++            "experiment_sandbox_descriptor"
++        ),
+     }
+     context["_explicit_context_fields"] = {
+         "project": _nonempty(payload.get("project")) is not None,
+@@ -1583,17 +1627,24 @@ def _run_bounded_process(
+     cwd,
+     input_text,
+     timeout_seconds,
++    environment=None,
+     progress_callback=None,
+     progress_interval_seconds=30.0,
+     max_stream_bytes=MAX_PROVIDER_STREAM_BYTES,
+ ):
++    popen_arguments = {
++        "cwd": cwd,
++        "stdin": subprocess.PIPE,
++        "stdout": subprocess.PIPE,
++        "stderr": subprocess.PIPE,
++    }
++    validated_environment = _validated_process_environment(environment)
++    if validated_environment is not None:
++        popen_arguments["env"] = validated_environment
+     try:
+         process = subprocess.Popen(
+             command,
+-            cwd=cwd,
+-            stdin=subprocess.PIPE,
+-            stdout=subprocess.PIPE,
+-            stderr=subprocess.PIPE,
++            **popen_arguments,
+         )
+     except OSError as exc:
+         return ProviderExecution(
+@@ -1741,14 +1792,20 @@ def _supervisor_main(spec_path):
+ 
+ def _run_bounded_process_with_parent_death_safeguard(spec):
+     command = list(spec["command"])
++    popen_arguments = {
++        "cwd": spec["cwd"],
++        "stdin": subprocess.PIPE,
++        "stdout": subprocess.PIPE,
++        "stderr": subprocess.PIPE,
++        "preexec_fn": _provider_child_setup,
++    }
++    environment = _validated_process_environment(spec.get("environment"))
++    if environment is not None:
++        popen_arguments["env"] = environment
+     try:
+         process = subprocess.Popen(
+             command,
+-            cwd=spec["cwd"],
+-            stdin=subprocess.PIPE,
+-            stdout=subprocess.PIPE,
+-            stderr=subprocess.PIPE,
+-            preexec_fn=_provider_child_setup,
++            **popen_arguments,
+         )
+     except (OSError, subprocess.SubprocessError) as exc:
+         return ProviderExecution(
+@@ -1960,7 +2017,11 @@ def _start_context(context):
+         "model",
+         "coverage_class",
+     )
+-    return {field: context.get(field) for field in fields}
++    result = {field: context.get(field) for field in fields}
++    policy_digest = context.get("experiment_sandbox_policy_sha256")
++    if policy_digest is not None:
++        result["experiment_sandbox_policy_sha256"] = policy_digest
++    return result
+ 
+ 
+ def _terminal_context(context):
+@@ -1983,7 +2044,11 @@ def _terminal_context(context):
+         "model",
+         "coverage_class",
+     )
+-    return {field: context.get(field) for field in fields}
++    result = {field: context.get(field) for field in fields}
++    policy_digest = context.get("experiment_sandbox_policy_sha256")
++    if policy_digest is not None:
++        result["experiment_sandbox_policy_sha256"] = policy_digest
++    return result
+ 
+ 
+ def _exclusive_publish_json(path, record):
+@@ -2471,6 +2536,29 @@ def _nullable_text(value):
+     return _nonempty(value)
+ 
+ 
++def _validated_process_environment(environment):
++    if environment is None:
++        return None
++    if (
++        not isinstance(environment, dict)
++        or len(environment) > 64
++        or not all(
++            isinstance(name, str)
++            and name
++            and "=" not in name
++            and "\x00" not in name
++            and isinstance(value, str)
++            and "\x00" not in value
++            and len(value) <= 4096
++            for name, value in environment.items()
++        )
++    ):
++        raise ModelInvocationIntegrityError(
++            "provider process environment is not bounded"
++        )
++    return dict(environment)
++
++
+ _USAGE_STAGES = {
+     "taskpack_author",
+     "planner_or_task_slicer",

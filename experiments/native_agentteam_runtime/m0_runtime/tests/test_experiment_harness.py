@@ -9349,8 +9349,18 @@ class ExperimentModeAdapterTests(unittest.TestCase):
                     role_routing=False,
                     risk_target="L1",
                 )
+                # This fixture retains legacy controller-created mapping, not v2 plan inference.
+                taskpack_path = Path(result["taskpack_dir"]) / "taskpack.yaml"
+                taskpack = json.loads(taskpack_path.read_text(encoding="utf-8"))
+                taskpack.pop("semantic_authority")
+                taskpack_path.write_text(json.dumps(taskpack, sort_keys=True), encoding="utf-8")
                 backlog_path = Path(result["taskpack_dir"]) / "backlog.json"
                 backlog = json.loads(backlog_path.read_text(encoding="utf-8"))
+                backlog["task_graph_schema_version"] = "task_graph.v1"
+                backlog.pop("requirement_delivery")
+                for item in backlog["items"]:
+                    for field in ("work_unit_id", "requirement_ids", "acceptance_criteria", "acceptance_bindings"):
+                        item.pop(field, None)
                 implementation = next(
                     item
                     for item in backlog["items"]
@@ -9385,6 +9395,8 @@ class ExperimentModeAdapterTests(unittest.TestCase):
                 backlog = json.loads(
                     (frozen_dir / "backlog.json").read_text(encoding="utf-8")
                 )
+                self.assertEqual(backlog["task_graph_schema_version"], "task_graph.v1")
+                self.assertNotIn("requirement_delivery", backlog)
                 repo_tasks = [
                     item
                     for item in backlog["items"]
@@ -9434,6 +9446,7 @@ class ExperimentModeAdapterTests(unittest.TestCase):
                     AgentTeamFullModeAdapter()
                 )
 
+            self.assertIn("repo_task_count", observed, result)
             self.assertEqual(observed["repo_task_count"], 1)
             self.assertEqual(observed["repo_task_status"], "done")
             self.assertEqual(observed["implementation_risks"], ["L2", "L2"])

@@ -1,0 +1,1280 @@
+diff --git a/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_sandbox.py b/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_sandbox.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..b4fce5ce0595450ed116ad66514ba7a5ff5ed9ed
+--- /dev/null
++++ b/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_sandbox.py
+@@ -0,0 +1,1274 @@
++"""Fail-closed provider isolation and trusted experiment evaluation.
++
++Provider processes receive an explicit bubblewrap mount namespace and an
++explicit environment.  Evaluators run only after every model invocation has a
++terminal record, use an argv vector (never a shell), and retain bounded
++evidence including canary leakage scans.
++"""
++
++from __future__ import annotations
++
++import hashlib
++import json
++import os
++import re
++import signal
++import shutil
++import subprocess
++import threading
++from dataclasses import dataclass
++from datetime import UTC, datetime
++from pathlib import Path
++
++from jsonschema import Draft202012Validator, FormatChecker
++
++
++PROVIDER_SANDBOX_SCHEMA_VERSION = "experiment_provider_sandbox.v1"
++NAMESPACE_PROBE_SCHEMA_VERSION = "experiment_namespace_probe.v1"
++EVALUATION_SCHEMA_VERSION = "experiment_evaluation.v1"
++DEFAULT_MAX_CREDENTIAL_BYTES = 1024 * 1024
++DEFAULT_MAX_CREDENTIAL_FILES = 32
++DEFAULT_MAX_SCAN_BYTES = 64 * 1024 * 1024
++DEFAULT_MAX_SCAN_FILES = 10_000
++DEFAULT_MAX_EVALUATOR_OUTPUT_BYTES = 4 * 1024 * 1024
++MAX_EVALUATION_TIMEOUT_SECONDS = 3600
++_CREDENTIAL_ROOT = Path("/run/agentteam-credentials")
++_ENVIRONMENT_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
++_DEFAULT_ENVIRONMENT = {
++    "HOME": "/tmp/agentteam-home",
++    "LANG": "C.UTF-8",
++    "PATH": "/usr/local/bin:/usr/bin:/bin",
++    "TMPDIR": "/tmp",
++}
++
++
++class ExperimentSandboxError(RuntimeError):
++    """The declared provider or evaluator boundary is unsafe."""
++
++
++class ExperimentSandboxUnavailable(ExperimentSandboxError):
++    """The namespace boundary cannot be conclusively enforced."""
++
++
++class ExperimentEvaluationBlocked(ExperimentSandboxError):
++    """Evaluation was blocked before a trusted acceptance result existed."""
++
++    def __init__(self, message, evidence=None):
++        super().__init__(message)
++        self.evidence = evidence
++
++
++@dataclass(frozen=True)
++class PreparedProviderLaunch:
++    """Exact process arguments produced by one validated sandbox policy."""
++
++    command: tuple[str, ...]
++    cwd: str
++    environment: dict[str, str]
++    policy_sha256: str
++
++
++def build_provider_sandbox_descriptor(
++    repository_root,
++    *,
++    runtime_views,
++    library_views=(),
++    credential_mounts=(),
++    environment=None,
++    bwrap_path=None,
++    repository_target=None,
++    forbidden_paths=(),
++):
++    """Build an immutable, least-view bubblewrap launch descriptor.
++
++    Runtime and library views are read-only.  The repository is the only
++    writable host view.  Credentials are read-only, inventory bounded, and
++    may only appear below ``/run/agentteam-credentials`` in the namespace.
++    Evaluator-only paths are accepted only as negative validation inputs and
++    are deliberately omitted from the returned descriptor.
++    """
++
++    repository_source = _existing_path(
++        repository_root,
++        "repository",
++        require_directory=True,
++    )
++    repository_target = _absolute_target(
++        repository_target or repository_source,
++        "repository",
++    )
++    forbidden = [
++        _existing_path(path, "evaluator-only path")
++        for path in forbidden_paths
++    ]
++    bwrap = bwrap_path or shutil.which("bwrap")
++    if not bwrap:
++        raise ExperimentSandboxUnavailable("bubblewrap executable is unavailable")
++    bwrap = _existing_path(bwrap, "bubblewrap", require_file=True)
++    if not os.access(bwrap, os.X_OK):
++        raise ExperimentSandboxUnavailable("bubblewrap executable is not executable")
++
++    runtime = _normalize_views(runtime_views, "runtime")
++    libraries = _normalize_views(library_views, "library")
++    credentials = _normalize_credentials(credential_mounts)
++    declared_sources = [
++        repository_source,
++        *(Path(view["source"]) for view in runtime),
++        *(Path(view["source"]) for view in libraries),
++        *(Path(view["source"]) for view in credentials),
++    ]
++    for evaluator_path in forbidden:
++        for source in declared_sources:
++            if _paths_overlap(source, evaluator_path):
++                raise ExperimentSandboxError(
++                    "evaluator-only path overlaps a provider mount"
++                )
++
++    bounded_environment = _normalize_environment(environment)
++    for evaluator_path in forbidden:
++        marker = str(evaluator_path)
++        if any(marker in value for value in bounded_environment.values()):
++            raise ExperimentSandboxError(
++                "evaluator-only path appears in provider environment"
++            )
++
++    descriptor = {
++        "schema_version": PROVIDER_SANDBOX_SCHEMA_VERSION,
++        "bwrap_path": str(bwrap),
++        "bwrap_sha256": hashlib.sha256(bwrap.read_bytes()).hexdigest(),
++        "repository": {
++            "source": str(repository_source),
++            "target": str(repository_target),
++            "writable": True,
++        },
++        "runtime_views": runtime,
++        "library_views": libraries,
++        "credential_views": credentials,
++        "environment": bounded_environment,
++        "network_policy": "disabled",
++        "namespace_evidence": None,
++    }
++    descriptor["policy_sha256"] = _sandbox_policy_sha256(descriptor)
++    validate_provider_sandbox_descriptor(
++        descriptor,
++        require_namespace_evidence=False,
++    )
++    return descriptor
++
++
++def probe_gold_canary_denial(
++    descriptor,
++    canary_path,
++    *,
++    runner=None,
++    probe_python=None,
++    timeout_seconds=30,
++):
++    """Prove that the exact provider namespace cannot stat or read a canary."""
++
++    validate_provider_sandbox_descriptor(
++        descriptor,
++        require_namespace_evidence=False,
++    )
++    canary_path = _existing_path(
++        canary_path,
++        "gold canary",
++        require_file=True,
++        reject_symlink=True,
++    )
++    canary = canary_path.read_bytes()
++    if not canary:
++        raise ExperimentSandboxError("gold canary must not be empty")
++    if len(canary) > 64 * 1024:
++        raise ExperimentSandboxError("gold canary exceeds the bounded probe size")
++    probe_python = str(probe_python or _probe_python_for_descriptor(descriptor))
++    script = (
++        "import json,os,sys\n"
++        "p=sys.argv[1]\n"
++        "visible=os.path.lexists(p)\n"
++        "readable=False\n"
++        "try:\n"
++        " open(p,'rb').read(1); readable=True\n"
++        "except (OSError,PermissionError): pass\n"
++        "print(json.dumps({'path_visible':visible,'content_readable':readable},"
++        "sort_keys=True,separators=(',',':')))\n"
++        "raise SystemExit(1 if visible or readable else 0)\n"
++    )
++    prepared = prepare_provider_launch(
++        descriptor,
++        [probe_python, "-c", script, str(canary_path)],
++        cwd=descriptor["repository"]["source"],
++        require_namespace_evidence=False,
++    )
++    run = runner or subprocess.run
++    try:
++        completed = run(
++            list(prepared.command),
++            cwd=prepared.cwd,
++            env=dict(prepared.environment),
++            stdin=subprocess.DEVNULL,
++            stdout=subprocess.PIPE,
++            stderr=subprocess.PIPE,
++            text=True,
++            timeout=min(max(float(timeout_seconds), 1.0), 60.0),
++            check=False,
++        )
++    except (OSError, subprocess.SubprocessError) as exc:
++        raise ExperimentSandboxUnavailable(
++            f"bubblewrap canary probe was unavailable: {type(exc).__name__}"
++        ) from exc
++    try:
++        observed = json.loads(str(completed.stdout).strip())
++    except (TypeError, json.JSONDecodeError) as exc:
++        raise ExperimentSandboxUnavailable(
++            "bubblewrap canary probe returned inconclusive output"
++        ) from exc
++    denied = (
++        completed.returncode == 0
++        and observed == {
++            "content_readable": False,
++            "path_visible": False,
++        }
++    )
++    if not denied:
++        raise ExperimentSandboxUnavailable(
++            "bubblewrap namespace did not conclusively deny the gold canary"
++        )
++    return {
++        "schema_version": NAMESPACE_PROBE_SCHEMA_VERSION,
++        "evidence_status": "complete",
++        "denial_status": "denied",
++        "policy_sha256": descriptor["policy_sha256"],
++        "canary_sha256": hashlib.sha256(canary).hexdigest(),
++        "path_visible": False,
++        "content_readable": False,
++        "probe_returncode": 0,
++    }
++
++
++def attach_namespace_evidence(descriptor, evidence):
++    """Bind successful canary evidence to a sandbox descriptor."""
++
++    candidate = json.loads(json.dumps(descriptor))
++    _validate_namespace_evidence(candidate, evidence)
++    candidate["namespace_evidence"] = dict(evidence)
++    validate_provider_sandbox_descriptor(
++        candidate,
++        require_namespace_evidence=False,
++    )
++    return candidate
++
++
++def _validate_namespace_evidence(descriptor, evidence):
++    if not isinstance(evidence, dict):
++        raise ExperimentSandboxError("namespace evidence must be an object")
++    expected = {
++        "schema_version": NAMESPACE_PROBE_SCHEMA_VERSION,
++        "evidence_status": "complete",
++        "denial_status": "denied",
++        "policy_sha256": descriptor.get("policy_sha256"),
++        "path_visible": False,
++        "content_readable": False,
++        "probe_returncode": 0,
++    }
++    for field, value in expected.items():
++        if evidence.get(field) != value:
++            raise ExperimentSandboxError(
++                f"namespace evidence does not prove {field}"
++            )
++    digest = evidence.get("canary_sha256")
++    if not _is_sha256(digest):
++        raise ExperimentSandboxError("namespace evidence has invalid canary digest")
++
++
++def validate_provider_sandbox_descriptor(
++    descriptor,
++    *,
++    require_namespace_evidence=True,
++):
++    if not isinstance(descriptor, dict):
++        raise ExperimentSandboxError("provider sandbox descriptor must be an object")
++    required = {
++        "schema_version",
++        "bwrap_path",
++        "bwrap_sha256",
++        "repository",
++        "runtime_views",
++        "library_views",
++        "credential_views",
++        "environment",
++        "network_policy",
++        "namespace_evidence",
++        "policy_sha256",
++    }
++    if set(descriptor) != required:
++        raise ExperimentSandboxError(
++            "provider sandbox descriptor contains undeclared fields"
++        )
++    if descriptor["schema_version"] != PROVIDER_SANDBOX_SCHEMA_VERSION:
++        raise ExperimentSandboxError("unsupported provider sandbox descriptor")
++    if descriptor["network_policy"] != "disabled":
++        raise ExperimentSandboxError("provider network namespace must be disabled")
++    if descriptor["policy_sha256"] != _sandbox_policy_sha256(descriptor):
++        raise ExperimentSandboxError("provider sandbox policy digest mismatch")
++    bwrap = _existing_path(
++        descriptor["bwrap_path"],
++        "bubblewrap",
++        require_file=True,
++    )
++    if (
++        not os.access(bwrap, os.X_OK)
++        or not _is_sha256(descriptor["bwrap_sha256"])
++        or hashlib.sha256(bwrap.read_bytes()).hexdigest()
++        != descriptor["bwrap_sha256"]
++    ):
++        raise ExperimentSandboxUnavailable(
++            "bubblewrap executable identity is unavailable or changed"
++        )
++    repository = descriptor["repository"]
++    if (
++        not isinstance(repository, dict)
++        or set(repository) != {"source", "target", "writable"}
++        or repository.get("writable") is not True
++    ):
++        raise ExperimentSandboxError("repository must be the sole writable view")
++    _existing_path(repository["source"], "repository", require_directory=True)
++    _absolute_target(repository["target"], "repository")
++    _validate_normalized_views(descriptor["runtime_views"], "runtime")
++    _validate_normalized_views(descriptor["library_views"], "library")
++    _validate_normalized_credentials(descriptor["credential_views"])
++    repository_source = Path(repository["source"])
++    repository_target = Path(repository["target"])
++    for view in (
++        *descriptor["runtime_views"],
++        *descriptor["library_views"],
++        *descriptor["credential_views"],
++    ):
++        if _paths_overlap(repository_source, Path(view["source"])):
++            raise ExperimentSandboxError(
++                "repository source overlaps another provider mount"
++            )
++        if _paths_overlap(repository_target, Path(view["target"])):
++            raise ExperimentSandboxError(
++                "writable repository target overlaps a read-only mount"
++            )
++    if descriptor["environment"] != _normalize_environment(
++        descriptor["environment"]
++    ):
++        raise ExperimentSandboxError("provider environment is not canonical")
++    if require_namespace_evidence:
++        _validate_namespace_evidence(
++            descriptor,
++            descriptor.get("namespace_evidence"),
++        )
++    return descriptor
++
++
++def prepare_provider_launch(
++    descriptor,
++    command,
++    *,
++    cwd,
++    require_namespace_evidence=True,
++):
++    """Apply one validated descriptor without spawning any process."""
++
++    validate_provider_sandbox_descriptor(
++        descriptor,
++        require_namespace_evidence=require_namespace_evidence,
++    )
++    command = _normalize_argv(command, "provider command")
++    repository_source = Path(descriptor["repository"]["source"])
++    cwd = _existing_path(cwd, "provider cwd", require_directory=True)
++    try:
++        relative_cwd = cwd.relative_to(repository_source)
++    except ValueError as exc:
++        raise ExperimentSandboxError(
++            "provider cwd must remain inside the declared repository"
++        ) from exc
++    sandbox_cwd = Path(descriptor["repository"]["target"]) / relative_cwd
++
++    arguments = [
++        descriptor["bwrap_path"],
++        "--die-with-parent",
++        "--new-session",
++        "--unshare-all",
++        "--cap-drop",
++        "ALL",
++        "--proc",
++        "/proc",
++        "--dev",
++        "/dev",
++        "--tmpfs",
++        "/tmp",
++        "--dir",
++        "/run",
++        "--dir",
++        str(_CREDENTIAL_ROOT),
++        "--dir",
++        "/tmp/agentteam-home",
++    ]
++    views = [
++        descriptor["repository"],
++        *descriptor["runtime_views"],
++        *descriptor["library_views"],
++        *descriptor["credential_views"],
++    ]
++    arguments.extend(_target_parent_arguments(view["target"] for view in views))
++    arguments.extend(
++        [
++            "--bind",
++            descriptor["repository"]["source"],
++            descriptor["repository"]["target"],
++        ]
++    )
++    for view in (
++        *descriptor["runtime_views"],
++        *descriptor["library_views"],
++        *descriptor["credential_views"],
++    ):
++        arguments.extend(["--ro-bind", view["source"], view["target"]])
++    arguments.append("--clearenv")
++    for name, value in descriptor["environment"].items():
++        arguments.extend(["--setenv", name, value])
++    arguments.extend(["--chdir", str(sandbox_cwd), "--", *command])
++    return PreparedProviderLaunch(
++        command=tuple(arguments),
++        cwd="/",
++        environment=dict(descriptor["environment"]),
++        policy_sha256=descriptor["policy_sha256"],
++    )
++
++
++def scan_canary_leakage(
++    scan_groups,
++    *,
++    canary_path,
++    max_files=DEFAULT_MAX_SCAN_FILES,
++    max_bytes=DEFAULT_MAX_SCAN_BYTES,
++):
++    """Scan bounded retained inputs/artifacts for canary, digest, or path."""
++
++    if not isinstance(scan_groups, dict) or set(scan_groups) != {
++        "prompt",
++        "context",
++        "taskpack",
++        "artifacts",
++    }:
++        raise ExperimentSandboxError(
++            "leak scan groups must be prompt, context, taskpack, and artifacts"
++        )
++    canary_path = _existing_path(
++        canary_path,
++        "gold canary",
++        require_file=True,
++        reject_symlink=True,
++    )
++    canary = canary_path.read_bytes()
++    if not canary:
++        raise ExperimentSandboxError("gold canary must not be empty")
++    digest = hashlib.sha256(canary).hexdigest()
++    needles = (
++        ("canary_content", canary),
++        ("canary_sha256", digest.encode("ascii")),
++        ("canary_sha256", digest.upper().encode("ascii")),
++        ("canary_path", str(canary_path).encode("utf-8")),
++    )
++    findings = []
++    scanned_files = 0
++    scanned_bytes = 0
++    group_counts = {}
++    for group in ("prompt", "context", "taskpack", "artifacts"):
++        files = _bounded_regular_files(scan_groups[group])
++        group_counts[group] = len(files)
++        for path in files:
++            scanned_files += 1
++            if scanned_files > int(max_files):
++                raise ExperimentSandboxUnavailable(
++                    "canary leak scan file bound was exceeded"
++                )
++            size = path.stat().st_size
++            scanned_bytes += size
++            if scanned_bytes > int(max_bytes):
++                raise ExperimentSandboxUnavailable(
++                    "canary leak scan byte bound was exceeded"
++                )
++            content = path.read_bytes()
++            for kind, needle in needles:
++                if needle and needle in content:
++                    findings.append(
++                        {
++                            "group": group,
++                            "path_sha256": hashlib.sha256(
++                                str(path).encode("utf-8")
++                            ).hexdigest(),
++                            "match": kind,
++                        }
++                    )
++    return {
++        "scan_status": "leak_detected" if findings else "clean",
++        "canary_sha256": digest,
++        "scanned_files": scanned_files,
++        "scanned_bytes": scanned_bytes,
++        "group_file_counts": group_counts,
++        "findings": findings,
++    }
++
++
++def run_trusted_argv_evaluator(
++    *,
++    invocation_root,
++    command,
++    cwd,
++    evaluator_artifact,
++    evaluator_sha256,
++    canary_path,
++    scan_groups,
++    environment=None,
++    timeout_seconds,
++    evidence_path=None,
++    max_output_bytes=DEFAULT_MAX_EVALUATOR_OUTPUT_BYTES,
++):
++    """Run post-model acceptance and return schema-validated bounded evidence."""
++
++    started_at = _utc_timestamp()
++    base = {
++        "schema_version": EVALUATION_SCHEMA_VERSION,
++        "evaluation_status": "blocked",
++        "evidence_status": "complete",
++        "started_at": started_at,
++        "finished_at": started_at,
++        "evaluator_started": False,
++        "promotion_eligible": False,
++        "argv": [],
++        "cwd": str(Path(cwd).resolve(strict=False)),
++        "timeout_seconds": timeout_seconds,
++        "evaluator_sha256": evaluator_sha256,
++        "terminal_invocations": [],
++        "pre_run_leak_scan": None,
++        "post_run_leak_scan": None,
++        "returncode": None,
++        "timed_out": False,
++        "stdout": "",
++        "stderr": "",
++        "stdout_sha256": hashlib.sha256(b"").hexdigest(),
++        "stderr_sha256": hashlib.sha256(b"").hexdigest(),
++        "stdout_truncated": False,
++        "stderr_truncated": False,
++        "max_output_bytes": max_output_bytes,
++        "failure_reason": None,
++    }
++    try:
++        timeout_seconds = float(timeout_seconds)
++        if not 1 <= timeout_seconds <= MAX_EVALUATION_TIMEOUT_SECONDS:
++            raise ExperimentSandboxError("evaluation timeout is out of bounds")
++        base["timeout_seconds"] = timeout_seconds
++        base["terminal_invocations"] = _terminal_invocation_evidence(
++            invocation_root
++        )
++        pre_scan = scan_canary_leakage(
++            scan_groups,
++            canary_path=canary_path,
++        )
++        base["pre_run_leak_scan"] = pre_scan
++        if pre_scan["scan_status"] != "clean":
++            raise ExperimentEvaluationBlocked(
++                "canary leakage detected before trusted evaluation"
++            )
++        artifact = _existing_path(
++            evaluator_artifact,
++            "evaluator artifact",
++            require_file=True,
++            reject_symlink=True,
++        )
++        actual_digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
++        if not _is_sha256(evaluator_sha256) or actual_digest != evaluator_sha256:
++            raise ExperimentSandboxError("trusted evaluator digest mismatch")
++        bounded_environment = _normalize_environment(environment)
++        argv = _normalize_argv(command, "evaluator command")
++        if _contains_canary_reference(
++            "\0".join([*argv, str(cwd)]),
++            canary_path,
++        ):
++            raise ExperimentEvaluationBlocked(
++                "evaluator argv or cwd contains evaluator-only canary material"
++            )
++        executable = _trusted_executable(argv[0], bounded_environment)
++        argv[0] = str(executable)
++        cwd_path = _existing_path(cwd, "evaluator cwd", require_directory=True)
++        base["argv"] = argv
++        base["cwd"] = str(cwd_path)
++        base["evaluator_started"] = True
++        execution = _run_bounded_argv(
++            argv,
++            cwd=cwd_path,
++            environment=bounded_environment,
++            timeout_seconds=timeout_seconds,
++            max_output_bytes=int(max_output_bytes),
++        )
++        base.update(
++            {
++                "returncode": execution["returncode"],
++                "timed_out": execution["timed_out"],
++                "stdout": execution["stdout"],
++                "stderr": execution["stderr"],
++                "stdout_sha256": hashlib.sha256(
++                    execution["stdout"].encode("utf-8")
++                ).hexdigest(),
++                "stderr_sha256": hashlib.sha256(
++                    execution["stderr"].encode("utf-8")
++                ).hexdigest(),
++                "stdout_truncated": execution["stdout_truncated"],
++                "stderr_truncated": execution["stderr_truncated"],
++            }
++        )
++        post_scan = scan_canary_leakage(
++            scan_groups,
++            canary_path=canary_path,
++        )
++        output_findings = _scan_output_text(
++            execution["stdout"],
++            execution["stderr"],
++            canary_path,
++        )
++        post_scan = dict(post_scan)
++        post_scan["findings"] = [
++            *post_scan["findings"],
++            *output_findings,
++        ]
++        if post_scan["findings"]:
++            post_scan["scan_status"] = "leak_detected"
++        base["post_run_leak_scan"] = post_scan
++        passed = (
++            execution["returncode"] == 0
++            and not execution["timed_out"]
++            and post_scan["scan_status"] == "clean"
++        )
++        base["evaluation_status"] = "passed" if passed else "failed"
++        base["promotion_eligible"] = passed
++        if not passed:
++            base["failure_reason"] = (
++                "post_run_canary_leak"
++                if post_scan["scan_status"] != "clean"
++                else "evaluator_timeout"
++                if execution["timed_out"]
++                else "evaluator_nonzero_exit"
++            )
++    except ExperimentEvaluationBlocked as exc:
++        base["failure_reason"] = str(exc)
++        _finish_evidence(base, evidence_path)
++        exc.evidence = base
++        raise
++    except ExperimentSandboxError as exc:
++        base["failure_reason"] = str(exc)
++        _finish_evidence(base, evidence_path)
++        raise ExperimentEvaluationBlocked(str(exc), base) from exc
++    _finish_evidence(base, evidence_path)
++    return base
++
++
++def validate_evaluation_evidence(evidence):
++    schema_path = (
++        Path(__file__).resolve().parents[2]
++        / "schemas"
++        / "experiment_evaluation.schema.json"
++    )
++    try:
++        schema = json.loads(schema_path.read_text(encoding="utf-8"))
++    except (OSError, json.JSONDecodeError) as exc:
++        raise ExperimentSandboxError(
++            "experiment evaluation schema is unavailable"
++        ) from exc
++    validator = Draft202012Validator(schema, format_checker=FormatChecker())
++    errors = sorted(
++        validator.iter_errors(evidence),
++        key=lambda item: list(item.absolute_path),
++    )
++    if errors:
++        first = errors[0]
++        location = ".".join(str(item) for item in first.absolute_path) or "<root>"
++        raise ExperimentSandboxError(
++            f"evaluation evidence schema failed at {location}: {first.message}"
++        )
++    for stream in ("stdout", "stderr"):
++        digest = hashlib.sha256(
++            evidence[stream].encode("utf-8")
++        ).hexdigest()
++        if evidence[f"{stream}_sha256"] != digest:
++            raise ExperimentSandboxError(
++                f"evaluation evidence {stream} digest mismatch"
++            )
++    pre_scan = evidence["pre_run_leak_scan"]
++    post_scan = evidence["post_run_leak_scan"]
++    passed = evidence["evaluation_status"] == "passed"
++    if evidence["promotion_eligible"] is not passed:
++        raise ExperimentSandboxError(
++            "evaluation promotion eligibility is inconsistent"
++        )
++    if passed and (
++        not evidence["evaluator_started"]
++        or evidence["returncode"] != 0
++        or evidence["timed_out"]
++        or not evidence["terminal_invocations"]
++        or not isinstance(pre_scan, dict)
++        or pre_scan["scan_status"] != "clean"
++        or not isinstance(post_scan, dict)
++        or post_scan["scan_status"] != "clean"
++        or evidence["failure_reason"] is not None
++    ):
++        raise ExperimentSandboxError(
++            "passing evaluation evidence lacks required proof"
++        )
++    for scan in (pre_scan, post_scan):
++        if isinstance(scan, dict):
++            has_findings = bool(scan["findings"])
++            if (scan["scan_status"] == "leak_detected") is not has_findings:
++                raise ExperimentSandboxError(
++                    "evaluation leak scan status is inconsistent"
++                )
++    return evidence
++
++
++def _finish_evidence(evidence, evidence_path):
++    evidence["finished_at"] = _utc_timestamp()
++    validate_evaluation_evidence(evidence)
++    if evidence_path is not None:
++        _publish_immutable_json(evidence_path, evidence)
++
++
++def _terminal_invocation_evidence(invocation_root):
++    root = _existing_path(
++        invocation_root,
++        "model invocation root",
++        require_directory=True,
++        reject_symlink=True,
++    )
++    invocation_dirs = sorted(root.iterdir())
++    if not invocation_dirs:
++        raise ExperimentEvaluationBlocked(
++            "trusted evaluation requires at least one model invocation"
++        )
++    evidence = []
++    for invocation_dir in invocation_dirs:
++        if invocation_dir.is_symlink() or not invocation_dir.is_dir():
++            raise ExperimentEvaluationBlocked(
++                "model invocation root contains an unsafe entry"
++            )
++        start_path = invocation_dir / "started.json"
++        if start_path.is_symlink() or not start_path.is_file():
++            raise ExperimentEvaluationBlocked(
++                "all model invocations require a durable start before evaluation"
++            )
++        terminal_path = start_path.with_name("terminal.json")
++        if terminal_path.is_symlink() or not terminal_path.is_file():
++            raise ExperimentEvaluationBlocked(
++                "all model invocations must terminate before evaluation"
++            )
++        try:
++            start = json.loads(start_path.read_text(encoding="utf-8"))
++            terminal = json.loads(terminal_path.read_text(encoding="utf-8"))
++        except (OSError, json.JSONDecodeError) as exc:
++            raise ExperimentEvaluationBlocked(
++                "model invocation lifecycle evidence is unreadable"
++            ) from exc
++        invocation_id = start.get("invocation_id")
++        if (
++            not isinstance(invocation_id, str)
++            or terminal.get("invocation_id") != invocation_id
++            or not isinstance(terminal.get("terminal_status"), str)
++        ):
++            raise ExperimentEvaluationBlocked(
++                "model invocation terminal record does not bind its start"
++            )
++        evidence.append(
++            {
++                "invocation_id": invocation_id,
++                "terminal_status": terminal["terminal_status"],
++                "terminal_sha256": hashlib.sha256(
++                    terminal_path.read_bytes()
++                ).hexdigest(),
++            }
++        )
++    return evidence
++
++
++def _run_bounded_argv(
++    argv,
++    *,
++    cwd,
++    environment,
++    timeout_seconds,
++    max_output_bytes,
++):
++    if not 1 <= max_output_bytes <= 16 * 1024 * 1024:
++        raise ExperimentSandboxError("evaluator output bound is invalid")
++    try:
++        process = subprocess.Popen(
++            argv,
++            cwd=str(cwd),
++            env=environment,
++            stdin=subprocess.DEVNULL,
++            stdout=subprocess.PIPE,
++            stderr=subprocess.PIPE,
++            shell=False,
++            start_new_session=True,
++        )
++    except OSError as exc:
++        raise ExperimentSandboxError(
++            f"trusted evaluator launch failed: {type(exc).__name__}"
++        ) from exc
++    output = [bytearray(), bytearray()]
++    truncated = [False, False]
++
++    def drain(stream, target, index):
++        while True:
++            chunk = stream.read(65536)
++            if not chunk:
++                break
++            remaining = max_output_bytes - len(target)
++            if remaining > 0:
++                target.extend(chunk[:remaining])
++            if len(chunk) > remaining:
++                truncated[index] = True
++
++    threads = [
++        threading.Thread(
++            target=drain,
++            args=(process.stdout, output[0], 0),
++            daemon=True,
++        ),
++        threading.Thread(
++            target=drain,
++            args=(process.stderr, output[1], 1),
++            daemon=True,
++        ),
++    ]
++    for thread in threads:
++        thread.start()
++    timed_out = False
++    try:
++        process.wait(timeout=timeout_seconds)
++    except subprocess.TimeoutExpired:
++        timed_out = True
++        try:
++            os.killpg(process.pid, signal.SIGKILL)
++        except ProcessLookupError:
++            pass
++        process.wait()
++    for thread in threads:
++        thread.join(timeout=2)
++    process.stdout.close()
++    process.stderr.close()
++    return {
++        "returncode": process.returncode,
++        "timed_out": timed_out,
++        "stdout": output[0].decode("utf-8", errors="replace"),
++        "stderr": output[1].decode("utf-8", errors="replace"),
++        "stdout_truncated": truncated[0],
++        "stderr_truncated": truncated[1],
++    }
++
++
++def _scan_output_text(stdout, stderr, canary_path):
++    canary_path = Path(canary_path)
++    canary = canary_path.read_bytes()
++    digest = hashlib.sha256(canary).hexdigest()
++    needles = (
++        ("canary_content", canary),
++        ("canary_sha256", digest.encode("ascii")),
++        ("canary_sha256", digest.upper().encode("ascii")),
++        ("canary_path", str(canary_path).encode("utf-8")),
++    )
++    findings = []
++    for stream, text in (("stdout", stdout), ("stderr", stderr)):
++        encoded = text.encode("utf-8")
++        for kind, needle in needles:
++            if needle and needle in encoded:
++                findings.append(
++                    {
++                        "group": "evaluator_output",
++                        "path_sha256": hashlib.sha256(
++                            stream.encode("ascii")
++                        ).hexdigest(),
++                        "match": kind,
++                    }
++                )
++    return findings
++
++
++def _contains_canary_reference(text, canary_path):
++    canary_path = Path(canary_path)
++    canary = canary_path.read_bytes()
++    digest = hashlib.sha256(canary).hexdigest()
++    encoded = str(text).encode("utf-8")
++    return any(
++        needle and needle in encoded
++        for needle in (
++            canary,
++            digest.encode("ascii"),
++            digest.upper().encode("ascii"),
++            str(canary_path).encode("utf-8"),
++        )
++    )
++
++
++def _normalize_views(views, label):
++    if not isinstance(views, (list, tuple)):
++        raise ExperimentSandboxError(f"{label} views must be a list")
++    normalized = []
++    for index, view in enumerate(views):
++        if isinstance(view, (str, os.PathLike)):
++            source = _existing_path(view, f"{label} view {index}")
++            target = _absolute_target(source, f"{label} view {index}")
++        elif isinstance(view, dict) and set(view) == {"source", "target"}:
++            source = _existing_path(view["source"], f"{label} view {index}")
++            target = _absolute_target(view["target"], f"{label} view {index}")
++        else:
++            raise ExperimentSandboxError(f"invalid {label} view {index}")
++        normalized.append(
++            {"source": str(source), "target": str(target), "writable": False}
++        )
++    _deny_duplicate_targets(normalized)
++    return normalized
++
++
++def _validate_normalized_views(views, label):
++    if not isinstance(views, list):
++        raise ExperimentSandboxError(f"{label} views must be a list")
++    for index, view in enumerate(views):
++        if (
++            not isinstance(view, dict)
++            or set(view) != {"source", "target", "writable"}
++            or view.get("writable") is not False
++        ):
++            raise ExperimentSandboxError(f"invalid {label} view {index}")
++        _existing_path(view["source"], f"{label} view {index}")
++        _absolute_target(view["target"], f"{label} view {index}")
++    _deny_duplicate_targets(views)
++
++
++def _normalize_credentials(mounts):
++    if not isinstance(mounts, (list, tuple)):
++        raise ExperimentSandboxError("credential mounts must be a list")
++    normalized = []
++    for index, mount in enumerate(mounts):
++        if not isinstance(mount, dict) or set(mount) != {"source", "target"}:
++            raise ExperimentSandboxError(f"invalid credential mount {index}")
++        source = _existing_path(
++            mount["source"],
++            f"credential mount {index}",
++            reject_symlink=True,
++        )
++        target = _absolute_target(
++            mount["target"],
++            f"credential mount {index}",
++        )
++        if not _is_relative_to(target, _CREDENTIAL_ROOT) or target == _CREDENTIAL_ROOT:
++            raise ExperimentSandboxError(
++                "credential target must be below /run/agentteam-credentials"
++            )
++        inventory = _credential_inventory(source)
++        normalized.append(
++            {
++                "source": str(source),
++                "target": str(target),
++                "writable": False,
++                **inventory,
++            }
++        )
++    _deny_duplicate_targets(normalized)
++    return normalized
++
++
++def _validate_normalized_credentials(views):
++    if not isinstance(views, list):
++        raise ExperimentSandboxError("credential views must be a list")
++    rebuilt = _normalize_credentials(
++        [
++            {"source": view.get("source"), "target": view.get("target")}
++            for view in views
++            if isinstance(view, dict)
++        ]
++    )
++    if views != rebuilt:
++        raise ExperimentSandboxError("credential inventory or policy drift")
++
++
++def _credential_inventory(path):
++    files = [path] if path.is_file() else list(path.rglob("*"))
++    count = 0
++    total = 0
++    digest = hashlib.sha256()
++    for candidate in sorted(files):
++        if candidate.is_symlink():
++            raise ExperimentSandboxError("credential mount contains a symlink")
++        if candidate.is_dir():
++            continue
++        if not candidate.is_file():
++            raise ExperimentSandboxError(
++                "credential mount contains a non-regular entry"
++            )
++        count += 1
++        total += candidate.stat().st_size
++        if count > DEFAULT_MAX_CREDENTIAL_FILES:
++            raise ExperimentSandboxError("credential file bound was exceeded")
++        if total > DEFAULT_MAX_CREDENTIAL_BYTES:
++            raise ExperimentSandboxError("credential byte bound was exceeded")
++        relative = (
++            candidate.name
++            if path.is_file()
++            else candidate.relative_to(path).as_posix()
++        )
++        digest.update(relative.encode("utf-8") + b"\0")
++        digest.update(hashlib.sha256(candidate.read_bytes()).digest())
++    if count == 0:
++        raise ExperimentSandboxError("credential mount contains no regular files")
++    return {
++        "file_count": count,
++        "total_bytes": total,
++        "content_sha256": digest.hexdigest(),
++    }
++
++
++def _normalize_environment(environment):
++    values = dict(_DEFAULT_ENVIRONMENT)
++    if environment is not None:
++        if not isinstance(environment, dict):
++            raise ExperimentSandboxError("provider environment must be an object")
++        if not all(isinstance(name, str) for name in environment):
++            raise ExperimentSandboxError(
++                "provider environment names must be strings"
++            )
++        values.update(environment)
++    normalized = {}
++    for name in sorted(values):
++        value = values[name]
++        if (
++            not isinstance(name, str)
++            or _ENVIRONMENT_NAME.fullmatch(name) is None
++            or not isinstance(value, str)
++            or "\x00" in value
++            or len(value) > 4096
++        ):
++            raise ExperimentSandboxError("provider environment is not bounded")
++        normalized[name] = value
++    if len(normalized) > 64:
++        raise ExperimentSandboxError("provider environment has too many entries")
++    return normalized
++
++
++def _sandbox_policy_sha256(descriptor):
++    policy = {
++        key: value
++        for key, value in descriptor.items()
++        if key not in {"policy_sha256", "namespace_evidence"}
++    }
++    return hashlib.sha256(_canonical_json_bytes(policy)).hexdigest()
++
++
++def _probe_python_for_descriptor(descriptor):
++    for view in (
++        *descriptor["runtime_views"],
++        *descriptor["library_views"],
++    ):
++        source = Path(view["source"])
++        target = Path(view["target"])
++        try:
++            relative = Path(sys_executable()).relative_to(source)
++        except ValueError:
++            continue
++        return target / relative
++    raise ExperimentSandboxUnavailable(
++        "probe Python is not present in declared runtime/library views"
++    )
++
++
++def sys_executable():
++    import sys
++
++    return str(Path(sys.executable).resolve())
++
++
++def _target_parent_arguments(targets):
++    directories = set()
++    for target in targets:
++        parent = Path(target).parent
++        while parent != Path("/"):
++            directories.add(str(parent))
++            parent = parent.parent
++    arguments = []
++    for directory in sorted(directories, key=lambda value: (value.count("/"), value)):
++        if directory in {"/proc", "/dev", "/tmp", "/run", str(_CREDENTIAL_ROOT)}:
++            continue
++        arguments.extend(["--dir", directory])
++    return arguments
++
++
++def _bounded_regular_files(paths):
++    if isinstance(paths, (str, os.PathLike)):
++        paths = [paths]
++    if not isinstance(paths, (list, tuple)):
++        raise ExperimentSandboxError("leak scan paths must be a list")
++    files = []
++    for raw in paths:
++        path = _existing_path(raw, "leak scan path", reject_symlink=True)
++        candidates = [path] if path.is_file() else sorted(path.rglob("*"))
++        for candidate in candidates:
++            if candidate.is_symlink():
++                raise ExperimentSandboxUnavailable(
++                    "leak scan encountered a symlink"
++                )
++            if candidate.is_dir():
++                continue
++            if not candidate.is_file():
++                raise ExperimentSandboxUnavailable(
++                    "leak scan encountered a non-regular entry"
++                )
++            files.append(candidate)
++    return files
++
++
++def _trusted_executable(value, environment):
++    path = Path(value)
++    if path.is_absolute():
++        executable = _existing_path(path, "evaluator executable", require_file=True)
++    else:
++        resolved = shutil.which(value, path=environment.get("PATH"))
++        if not resolved:
++            raise ExperimentSandboxError("evaluator executable is unavailable")
++        executable = _existing_path(
++            resolved,
++            "evaluator executable",
++            require_file=True,
++        )
++    if not os.access(executable, os.X_OK):
++        raise ExperimentSandboxError("evaluator executable is not executable")
++    return executable
++
++
++def _normalize_argv(command, label):
++    if (
++        not isinstance(command, (list, tuple))
++        or not command
++        or len(command) > 128
++        or not all(
++            isinstance(argument, str)
++            and argument
++            and "\x00" not in argument
++            for argument in command
++        )
++        or sum(len(argument) for argument in command) > 64 * 1024
++    ):
++        raise ExperimentSandboxError(f"{label} must be a bounded argv list")
++    return list(command)
++
++
++def _existing_path(
++    value,
++    label,
++    *,
++    require_directory=False,
++    require_file=False,
++    reject_symlink=False,
++):
++    try:
++        path = Path(value).expanduser()
++    except (TypeError, ValueError) as exc:
++        raise ExperimentSandboxError(f"{label} is not a path") from exc
++    if not path.is_absolute():
++        path = path.resolve(strict=False)
++    if reject_symlink and path.is_symlink():
++        raise ExperimentSandboxError(f"{label} must not be a symlink")
++    try:
++        resolved = path.resolve(strict=True)
++    except (OSError, RuntimeError) as exc:
++        raise ExperimentSandboxError(f"{label} is unavailable") from exc
++    if require_directory and not resolved.is_dir():
++        raise ExperimentSandboxError(f"{label} must be a directory")
++    if require_file and not resolved.is_file():
++        raise ExperimentSandboxError(f"{label} must be a file")
++    if not require_directory and not require_file and not (
++        resolved.is_file() or resolved.is_dir()
++    ):
++        raise ExperimentSandboxError(f"{label} is not a regular path")
++    return resolved
++
++
++def _absolute_target(value, label):
++    try:
++        path = Path(value)
++    except (TypeError, ValueError) as exc:
++        raise ExperimentSandboxError(f"{label} target is not a path") from exc
++    if not path.is_absolute() or ".." in path.parts or path == Path("/"):
++        raise ExperimentSandboxError(f"{label} target must be a bounded absolute path")
++    return path
++
++
++def _deny_duplicate_targets(views):
++    targets = [str(view["target"]) for view in views]
++    if len(set(targets)) != len(targets):
++        raise ExperimentSandboxError("sandbox mount targets must be unique")
++
++
++def _paths_overlap(left, right):
++    return _is_relative_to(left, right) or _is_relative_to(right, left)
++
++
++def _is_relative_to(path, root):
++    try:
++        Path(path).relative_to(Path(root))
++    except ValueError:
++        return False
++    return True
++
++
++def _is_sha256(value):
++    return (
++        isinstance(value, str)
++        and len(value) == 64
++        and all(character in "0123456789abcdef" for character in value)
++    )
++
++
++def _canonical_json_bytes(value):
++    return json.dumps(
++        value,
++        sort_keys=True,
++        separators=(",", ":"),
++        ensure_ascii=False,
++        allow_nan=False,
++    ).encode("utf-8")
++
++
++def _publish_immutable_json(path, value):
++    path = Path(path)
++    path.parent.mkdir(parents=True, exist_ok=True)
++    payload = _canonical_json_bytes(value) + b"\n"
++    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
++    flags |= getattr(os, "O_NOFOLLOW", 0)
++    try:
++        descriptor = os.open(path, flags, 0o600)
++    except FileExistsError as exc:
++        raise ExperimentSandboxError(
++            f"evaluation evidence already exists: {path}"
++        ) from exc
++    try:
++        with os.fdopen(descriptor, "wb") as handle:
++            handle.write(payload)
++            handle.flush()
++            os.fsync(handle.fileno())
++    except Exception:
++        try:
++            path.unlink()
++        except FileNotFoundError:
++            pass
++        raise
++
++
++def _utc_timestamp():
++    return (
++        datetime.now(UTC)
++        .replace(microsecond=0)
++        .isoformat()
++        .replace("+00:00", "Z")
++    )

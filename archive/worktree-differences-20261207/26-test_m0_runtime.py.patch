@@ -1,0 +1,520 @@
+diff --git a/experiments/native_agentteam_runtime/m0_runtime/tests/test_m0_runtime.py b/experiments/native_agentteam_runtime/m0_runtime/tests/test_m0_runtime.py
+index 93100c6de5258ed4ced637f8a57c32ab6d46392d..ea01c2d1677448b607e428178d02a36eeba4e549 100644
+--- a/experiments/native_agentteam_runtime/m0_runtime/tests/test_m0_runtime.py
++++ b/experiments/native_agentteam_runtime/m0_runtime/tests/test_m0_runtime.py
+@@ -7063,6 +7063,515 @@ class M0RuntimeTests(unittest.TestCase):
+             self.assertNotIn("integration_queued", event_types)
+             self.assertNotIn("patch_integrated", event_types)
+ 
++    def test_verified_dependency_dispatch_failed_verification_keeps_dependency_unsatisfied(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            tmp_path = Path(tmp)
++            repo = tmp_path / "repo"
++            output_dir = tmp_path / "run"
++            agent_pool_path = tmp_path / "agent_pool.json"
++            _init_git_repo(repo)
++            source_head = _git_rev_parse(repo, "HEAD")
++            backlog_path = _write_backlog(
++                tmp_path,
++                write_scope=["generated/"],
++                tasks=[
++                    _backlog_task("TASK-ROOT", write_scope=["generated/root.json"]),
++                    _backlog_task(
++                        "TASK-DEPENDENT",
++                        write_scope=["generated/dependent.json"],
++                        depends_on=["TASK-ROOT"],
++                    ),
++                ],
++            )
++            _write_agent_pool_with_agent_ids(agent_pool_path, ["agent-repo-map"])
++            scheduler = TwoPhaseFileScheduler(
++                agent_pool_path,
++                backlog_path,
++                output_dir,
++                clock=FixedClock(),
++                project_root=repo,
++                max_inflight=1,
++                max_attempts=2,
++                integrate_accepted_patch=True,
++                integration_verification_command=[
++                    sys.executable,
++                    "-c",
++                    "import sys; sys.exit(7)",
++                ],
++                commit_verified_integration=True,
++            )
++
++            first_dispatch = scheduler.dispatch_ready()
++            inflight = scheduler.state["inflight_attempts"][0]
++            target = Path(inflight["worktree_path"]) / "generated" / "root.json"
++            target.parent.mkdir(parents=True, exist_ok=True)
++            target.write_text(json.dumps({"verified": False}), encoding="utf-8")
++            _append_runtime_result(
++                inflight["outbox_path"],
++                inflight["message_id"],
++                inflight["task_id"],
++                inflight["attempt_id"],
++                inflight["lease_id"],
++                "completed",
++                ["generated/root.json"],
++            )
++
++            collected = scheduler.collect_ready_results()
++            retry_dispatch = scheduler.dispatch_ready()
++            result = collected["results"][0]
++            events = [
++                json.loads(line)
++                for line in (output_dir / "events.jsonl").read_text(
++                    encoding="utf-8"
++                ).splitlines()
++            ]
++            tasks = {
++                task["task_id"]: task for task in scheduler.state["backlog"]["items"]
++            }
++
++            self.assertEqual(first_dispatch["dispatched_task_ids"], ["TASK-ROOT"])
++            self.assertEqual(result["validation_status"], "accepted")
++            self.assertEqual(result["integration_verification_status"], "failed")
++            self.assertEqual(
++                result["dependency_completion_status"],
++                "integration_incomplete",
++            )
++            self.assertEqual(tasks["TASK-ROOT"]["backlog_status"], "ready")
++            self.assertEqual(tasks["TASK-DEPENDENT"]["backlog_status"], "ready")
++            self.assertEqual(retry_dispatch["dispatched_task_ids"], ["TASK-ROOT"])
++            self.assertFalse(
++                any(
++                    event["event_type"] == "message_dispatched"
++                    and event["payload"]["task_id"] == "TASK-DEPENDENT"
++                    for event in events
++                )
++            )
++            self.assertFalse(
++                any(
++                    event["event_type"] == "backlog_updated"
++                    and event["payload"].get("task_id") == "TASK-ROOT"
++                    and event["payload"].get("task_status") == "done"
++                    for event in events
++                )
++            )
++            self.assertEqual(
++                _git_rev_parse(repo, "agentteam/run/run/integration"),
++                source_head,
++            )
++
++    def test_verified_dependency_dispatch_retry_success_completes_once_and_unblocks_dependent(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            tmp_path = Path(tmp)
++            repo = tmp_path / "repo"
++            output_dir = tmp_path / "run"
++            agent_pool_path = tmp_path / "agent_pool.json"
++            _init_git_repo(repo)
++            backlog_path = _write_backlog(
++                tmp_path,
++                write_scope=["generated/"],
++                tasks=[
++                    _backlog_task("TASK-ROOT", write_scope=["generated/root.json"]),
++                    _backlog_task(
++                        "TASK-DEPENDENT",
++                        write_scope=["generated/dependent.json"],
++                        depends_on=["TASK-ROOT"],
++                    ),
++                ],
++            )
++            _write_agent_pool_with_agent_ids(agent_pool_path, ["agent-repo-map"])
++            scheduler = TwoPhaseFileScheduler(
++                agent_pool_path,
++                backlog_path,
++                output_dir,
++                clock=FixedClock(),
++                project_root=repo,
++                max_inflight=1,
++                max_attempts=2,
++                integrate_accepted_patch=True,
++                integration_verification_command=[
++                    sys.executable,
++                    "-c",
++                    (
++                        "import json, pathlib; "
++                        "assert json.loads(pathlib.Path("
++                        "'generated/root.json').read_text())['verified'] is True"
++                    ),
++                ],
++                commit_verified_integration=True,
++            )
++
++            scheduler.dispatch_ready()
++            first = scheduler.state["inflight_attempts"][0]
++            first_target = Path(first["worktree_path"]) / "generated" / "root.json"
++            first_target.parent.mkdir(parents=True, exist_ok=True)
++            first_target.write_text(
++                json.dumps({"verified": False}),
++                encoding="utf-8",
++            )
++            _append_runtime_result(
++                first["outbox_path"],
++                first["message_id"],
++                first["task_id"],
++                first["attempt_id"],
++                first["lease_id"],
++                "completed",
++                ["generated/root.json"],
++            )
++            first_result = scheduler.collect_ready_results()["results"][0]
++
++            retry_dispatch = scheduler.dispatch_ready()
++            second = scheduler.state["inflight_attempts"][0]
++            second_target = Path(second["worktree_path"]) / "generated" / "root.json"
++            second_target.parent.mkdir(parents=True, exist_ok=True)
++            second_target.write_text(
++                json.dumps({"verified": True}),
++                encoding="utf-8",
++            )
++            _append_runtime_result(
++                second["outbox_path"],
++                second["message_id"],
++                second["task_id"],
++                second["attempt_id"],
++                second["lease_id"],
++                "completed",
++                ["generated/root.json"],
++            )
++            second_result = scheduler.collect_ready_results()["results"][0]
++            dependent_dispatch = scheduler.dispatch_ready()
++            events = [
++                json.loads(line)
++                for line in (output_dir / "events.jsonl").read_text(
++                    encoding="utf-8"
++                ).splitlines()
++            ]
++            root_done_events = [
++                event
++                for event in events
++                if event["event_type"] == "backlog_updated"
++                and event["payload"].get("task_id") == "TASK-ROOT"
++                and event["payload"].get("task_status") == "done"
++            ]
++            baseline_worktree = Path(
++                second_result["integration_baseline_worktree_path"]
++            )
++
++            self.assertEqual(
++                first_result["dependency_completion_status"],
++                "integration_incomplete",
++            )
++            self.assertEqual(retry_dispatch["dispatched_task_ids"], ["TASK-ROOT"])
++            self.assertEqual(
++                second_result["dependency_completion_status"],
++                "verified_integration_commit",
++            )
++            self.assertEqual(
++                second_result["integration_baseline_commit_status"],
++                "committed",
++            )
++            self.assertEqual(len(root_done_events), 1)
++            self.assertEqual(
++                scheduler.state["backlog"]["items"][0]["backlog_status"],
++                "done",
++            )
++            self.assertEqual(
++                dependent_dispatch["dispatched_task_ids"],
++                ["TASK-DEPENDENT"],
++            )
++            self.assertEqual(
++                json.loads(
++                    (baseline_worktree / "generated" / "root.json").read_text(
++                        encoding="utf-8"
++                    )
++                ),
++                {"verified": True},
++            )
++
++    def test_verified_dependency_dispatch_success_replay_is_idempotent(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            tmp_path = Path(tmp)
++            repo = tmp_path / "repo"
++            output_dir = tmp_path / "run"
++            agent_pool_path = tmp_path / "agent_pool.json"
++            _init_git_repo(repo)
++            backlog_path = _write_backlog(
++                tmp_path,
++                write_scope=["generated/replay.json"],
++            )
++            _write_agent_pool_with_agent_ids(agent_pool_path, ["agent-repo-map"])
++            scheduler_args = {
++                "clock": FixedClock(),
++                "project_root": repo,
++                "max_inflight": 1,
++                "max_attempts": 2,
++                "integrate_accepted_patch": True,
++                "integration_verification_command": [
++                    sys.executable,
++                    "-c",
++                    (
++                        "import pathlib; "
++                        "assert pathlib.Path('generated/replay.json').exists()"
++                    ),
++                ],
++                "commit_verified_integration": True,
++            }
++            scheduler = TwoPhaseFileScheduler(
++                agent_pool_path,
++                backlog_path,
++                output_dir,
++                **scheduler_args,
++            )
++
++            scheduler.dispatch_ready()
++            inflight = scheduler.state["inflight_attempts"][0]
++            target = Path(inflight["worktree_path"]) / "generated" / "replay.json"
++            target.parent.mkdir(parents=True, exist_ok=True)
++            target.write_text(json.dumps({"replay": "once"}), encoding="utf-8")
++            _append_runtime_result(
++                inflight["outbox_path"],
++                inflight["message_id"],
++                inflight["task_id"],
++                inflight["attempt_id"],
++                inflight["lease_id"],
++                "completed",
++                ["generated/replay.json"],
++            )
++            first_result = scheduler.collect_ready_results()["results"][0]
++            baseline_head = first_result["integration_baseline_commit_sha"]
++            first_events = (output_dir / "events.jsonl").read_text(encoding="utf-8")
++
++            self.assertEqual(
++                scheduler.collect_ready_results()["collect_status"],
++                "idle",
++            )
++            resumed = TwoPhaseFileScheduler(
++                agent_pool_path,
++                backlog_path,
++                output_dir,
++                **{**scheduler_args, "clock": FixedClock()},
++            )
++            self.assertEqual(
++                resumed.collect_ready_results()["collect_status"],
++                "idle",
++            )
++            replayed_events = [
++                json.loads(line)
++                for line in (output_dir / "events.jsonl").read_text(
++                    encoding="utf-8"
++                ).splitlines()
++            ]
++
++            self.assertEqual(
++                (output_dir / "events.jsonl").read_text(encoding="utf-8"),
++                first_events,
++            )
++            self.assertEqual(
++                _git_rev_parse(
++                    repo,
++                    "agentteam/run/run/integration",
++                ),
++                baseline_head,
++            )
++            self.assertEqual(
++                sum(
++                    event["event_type"] == "integration_baseline_commit_evaluated"
++                    and event["payload"].get("integration_baseline_commit_status")
++                    == "committed"
++                    for event in replayed_events
++                ),
++                1,
++            )
++            self.assertEqual(
++                sum(
++                    event["event_type"] == "backlog_updated"
++                    and event["payload"].get("task_status") == "done"
++                    for event in replayed_events
++                ),
++                1,
++            )
++
++    def test_verified_dependency_dispatch_apply_failure_preserves_baseline_and_dependency(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            tmp_path = Path(tmp)
++            repo = tmp_path / "repo"
++            output_dir = tmp_path / "run"
++            agent_pool_path = tmp_path / "agent_pool.json"
++            _init_git_repo(repo)
++            backlog_path = _write_backlog(
++                tmp_path,
++                write_scope=["README.md"],
++                tasks=[
++                    _backlog_task("TASK-ROOT", write_scope=["README.md"]),
++                    _backlog_task(
++                        "TASK-DEPENDENT",
++                        write_scope=["generated/dependent.json"],
++                        depends_on=["TASK-ROOT"],
++                    ),
++                ],
++            )
++            _write_agent_pool_with_agent_ids(agent_pool_path, ["agent-repo-map"])
++            scheduler = TwoPhaseFileScheduler(
++                agent_pool_path,
++                backlog_path,
++                output_dir,
++                clock=FixedClock(),
++                project_root=repo,
++                max_inflight=1,
++                max_attempts=1,
++                integrate_accepted_patch=True,
++                integration_verification_command=[sys.executable, "-c", "pass"],
++                commit_verified_integration=True,
++            )
++
++            scheduler.dispatch_ready()
++            inflight = scheduler.state["inflight_attempts"][0]
++            worker_worktree = Path(inflight["worktree_path"])
++            baseline_worktree = Path(inflight["integration_baseline_worktree_path"])
++            (worker_worktree / "README.md").write_text(
++                "# worker version\n",
++                encoding="utf-8",
++            )
++            (baseline_worktree / "README.md").write_text(
++                "# conflicting baseline version\n",
++                encoding="utf-8",
++            )
++            baseline_head = _git_rev_parse(baseline_worktree, "HEAD")
++            _append_runtime_result(
++                inflight["outbox_path"],
++                inflight["message_id"],
++                inflight["task_id"],
++                inflight["attempt_id"],
++                inflight["lease_id"],
++                "completed",
++                ["README.md"],
++            )
++
++            result = scheduler.collect_ready_results()["results"][0]
++            dispatch = scheduler.dispatch_ready()
++            events = [
++                json.loads(line)
++                for line in (output_dir / "events.jsonl").read_text(
++                    encoding="utf-8"
++                ).splitlines()
++            ]
++            tasks = {
++                task["task_id"]: task for task in scheduler.state["backlog"]["items"]
++            }
++
++            self.assertEqual(result["validation_status"], "accepted")
++            self.assertEqual(result["integration_status"], "failed")
++            self.assertEqual(
++                result["integration_failure_reason"],
++                "patch_apply_failed",
++            )
++            self.assertEqual(
++                result["integration_baseline_commit_reason"],
++                "patch_apply_failed",
++            )
++            self.assertEqual(
++                result["dependency_completion_reason"],
++                "integration_apply_failed",
++            )
++            self.assertEqual(_git_rev_parse(baseline_worktree, "HEAD"), baseline_head)
++            self.assertEqual(_git_status_short(baseline_worktree), "")
++            self.assertEqual(tasks["TASK-ROOT"]["backlog_status"], "blocked")
++            self.assertEqual(tasks["TASK-DEPENDENT"]["backlog_status"], "ready")
++            self.assertEqual(dispatch["dispatch_status"], "idle")
++            self.assertFalse(
++                any(
++                    event["event_type"] == "backlog_updated"
++                    and event["payload"].get("task_id") == "TASK-ROOT"
++                    and event["payload"].get("task_status") == "done"
++                    for event in events
++                )
++            )
++
++    def test_verified_dependency_dispatch_no_patch_uses_verified_noop_policy(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            tmp_path = Path(tmp)
++            repo = tmp_path / "repo"
++            output_dir = tmp_path / "run"
++            agent_pool_path = tmp_path / "agent_pool.json"
++            _init_git_repo(repo)
++            source_head = _git_rev_parse(repo, "HEAD")
++            backlog_path = _write_backlog(
++                tmp_path,
++                write_scope=["docs/"],
++                tasks=[
++                    _backlog_task("TASK-DOCS", write_scope=["docs/"]),
++                    _backlog_task(
++                        "TASK-DEPENDENT",
++                        write_scope=["generated/dependent.json"],
++                        depends_on=["TASK-DOCS"],
++                    ),
++                ],
++            )
++            _write_agent_pool_with_agent_ids(agent_pool_path, ["agent-repo-map"])
++            scheduler = TwoPhaseFileScheduler(
++                agent_pool_path,
++                backlog_path,
++                output_dir,
++                clock=FixedClock(),
++                project_root=repo,
++                max_inflight=1,
++                integrate_accepted_patch=True,
++                integration_verification_command=[sys.executable, "-c", "pass"],
++                commit_verified_integration=True,
++            )
++
++            scheduler.dispatch_ready()
++            inflight = scheduler.state["inflight_attempts"][0]
++            _append_runtime_result(
++                inflight["outbox_path"],
++                inflight["message_id"],
++                inflight["task_id"],
++                inflight["attempt_id"],
++                inflight["lease_id"],
++                "completed",
++                [],
++            )
++
++            result = scheduler.collect_ready_results()["results"][0]
++            dependent_dispatch = scheduler.dispatch_ready()
++            events = [
++                json.loads(line)
++                for line in (output_dir / "events.jsonl").read_text(
++                    encoding="utf-8"
++                ).splitlines()
++            ]
++
++            self.assertEqual(result["validation_status"], "accepted")
++            self.assertEqual(result["patch_path"], None)
++            self.assertEqual(
++                result["dependency_completion_status"],
++                "verified_noop",
++            )
++            self.assertEqual(
++                result["dependency_completion_reason"],
++                "accepted_result_has_no_patch",
++            )
++            self.assertEqual(result["integration_commit_status"], "skipped")
++            self.assertEqual(
++                result["integration_commit_reason"],
++                "integration_not_applied",
++            )
++            self.assertEqual(
++                _git_rev_parse(repo, "agentteam/run/run/integration"),
++                source_head,
++            )
++            self.assertEqual(
++                dependent_dispatch["dispatched_task_ids"],
++                ["TASK-DEPENDENT"],
++            )
++            self.assertEqual(
++                sum(
++                    event["event_type"] == "backlog_updated"
++                    and event["payload"].get("task_id") == "TASK-DOCS"
++                    and event["payload"].get("task_status") == "done"
++                    for event in events
++                ),
++                1,
++            )
++
+     def test_two_phase_worker_attempts_start_from_updated_integration_baseline(self):
+         with tempfile.TemporaryDirectory() as tmp:
+             tmp_path = Path(tmp)

@@ -1,0 +1,436 @@
+diff --git a/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_workspace.py b/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_workspace.py
+index e6ae95915abfe273e77235fada2240bb40915b85..22c896f6a4c3416b278bc3c736dbb85367194768 100644
+--- a/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_workspace.py
++++ b/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_workspace.py
+@@ -9,6 +9,7 @@ from __future__ import annotations
+ 
+ import ctypes
+ import errno
++import fcntl
+ import hashlib
+ import json
+ import os
+@@ -16,6 +17,7 @@ import re
+ import shutil
+ import subprocess
+ import tempfile
++from contextlib import contextmanager
+ from datetime import UTC, datetime
+ from pathlib import Path
+ 
+@@ -29,10 +31,20 @@ from .experiment_contract import (
+ 
+ 
+ CLEAN_SNAPSHOT_SCHEMA_VERSION = "experiment_clean_snapshot.v1"
++CLEAN_SNAPSHOT_CLEANUP_SCHEMA_VERSION = (
++    "experiment_clean_snapshot_cleanup.v1"
++)
+ DEFAULT_INVENTORY_LIMIT = 100_000
+ MAX_INVENTORY_LIMIT = 1_000_000
+ SNAPSHOT_DIRECTORY_NAME = "repository"
+ ATTESTATION_FILE_NAME = "clean-snapshot.json"
++CLEANUP_RECEIPT_RELATIVE_PATH = Path(
++    "results",
++    "clean-snapshot-cleanup.json",
++)
++_SEALED_RESULT_RELATIVE_PATH = Path("results", "terminal")
++_SEALED_RESULT_FILE_NAME = "result.json"
++_SEALED_RESULT_DIGEST_FILE_NAME = "result.sha256"
+ 
+ _OBJECT_ID_LENGTHS = {"sha1": 40, "sha256": 64}
+ _HEX = re.compile(r"^[0-9a-f]+$")
+@@ -476,60 +488,218 @@ def validate_clean_snapshot_attestation(attestation):
+     return attestation
+ 
+ 
+-def cleanup_clean_snapshot(run_dir, *, sealed_result_path):
+-    """Remove only the disposable snapshot while preserving sealed evidence.
++def cleanup_clean_snapshot(
++    run_dir,
++    *,
++    sealed_result_path,
++    cleaned_at=None,
++):
++    """Remove the disposable snapshot and publish immutable cleanup evidence.
+ 
+-    The result must already exist outside the snapshot but inside the run
+-    directory.  It is fsynced and hashed before cleanup, then hashed again
+-    afterwards.  Cleanup failures are returned as evidence rather than masking
+-    or deleting the terminal result.
++    The terminal result must already be sealed outside the snapshot.  Cleanup
++    is serialized per run, the result bundle and complete result tree are
++    revalidated afterwards, and every attempted removal publishes exactly one
++    immutable receipt.  Replays return that receipt without touching either
++    the snapshot or the terminal result.
+     """
+ 
+     run_dir = _safe_run_directory(run_dir)
+-    snapshot_path = run_dir / SNAPSHOT_DIRECTORY_NAME
+-    attestation = load_clean_snapshot_attestation(
+-        run_dir / ATTESTATION_FILE_NAME
+-    )
+-    attested_snapshot = Path(attestation["snapshot_path"])
+-    if not attested_snapshot.is_absolute():
+-        attested_snapshot = run_dir / attested_snapshot
+-    if attested_snapshot.resolve(strict=False) != snapshot_path:
+-        raise ExperimentWorkspaceError(
+-            "clean snapshot attestation does not bind the cleanup target"
+-        )
+-    result_path = _safe_result_path(run_dir, snapshot_path, sealed_result_path)
+-    _fsync_result_tree(result_path)
+-    before_sha256 = _result_digest(result_path)
+-    record = {
+-        "cleanup_status": "removed",
+-        "snapshot_path": str(snapshot_path),
+-        "sealed_result_path": str(result_path),
+-        "sealed_result_sha256": before_sha256,
+-        "result_preserved": True,
+-    }
++    receipt_path = run_dir / CLEANUP_RECEIPT_RELATIVE_PATH
++    with _cleanup_lock(run_dir):
++        existing = load_clean_snapshot_cleanup_receipt(run_dir)
++        if existing is not None:
++            return existing
++
++        snapshot_path = run_dir / SNAPSHOT_DIRECTORY_NAME
++        attestation_path = run_dir / ATTESTATION_FILE_NAME
++        attestation = load_clean_snapshot_attestation(attestation_path)
++        attested_snapshot = Path(attestation["snapshot_path"])
++        if not attested_snapshot.is_absolute():
++            attested_snapshot = run_dir / attested_snapshot
++        if attested_snapshot.resolve(strict=False) != snapshot_path:
++            raise ExperimentWorkspaceError(
++                "clean snapshot attestation does not bind the cleanup target"
++            )
++        result_path = _safe_result_path(
++            run_dir,
++            snapshot_path,
++            sealed_result_path,
++        )
++        if result_path != run_dir / _SEALED_RESULT_RELATIVE_PATH:
++            raise ExperimentWorkspaceError(
++                "cleanup requires the authoritative terminal result directory"
++            )
++        binding = _sealed_result_binding(result_path)
++        if binding["experiment_run_id"] != run_dir.name:
++            raise ExperimentWorkspaceError(
++                "sealed result does not bind the cleanup run"
++            )
++        _fsync_result_tree(result_path)
++        before_sha256 = _result_digest(result_path)
++        cleanup_status = "removed"
++        error = None
+ 
+-    try:
+-        if snapshot_path.is_symlink():
+-            raise ExperimentWorkspaceError("snapshot cleanup target is a symlink")
+-        if snapshot_path.exists():
+-            if not snapshot_path.is_dir():
++        try:
++            if snapshot_path.is_symlink():
+                 raise ExperimentWorkspaceError(
+-                    "snapshot cleanup target is not a directory"
++                    "snapshot cleanup target is a symlink"
+                 )
+-            shutil.rmtree(snapshot_path)
+-        else:
+-            record["cleanup_status"] = "already_absent"
+-    except Exception as exc:
+-        record["cleanup_status"] = "failed"
+-        record["error"] = f"{type(exc).__name__}: {exc}"
++            if snapshot_path.exists():
++                if not snapshot_path.is_dir():
++                    raise ExperimentWorkspaceError(
++                        "snapshot cleanup target is not a directory"
++                    )
++                shutil.rmtree(snapshot_path)
++            else:
++                cleanup_status = "already_absent"
++            _fsync_directory_path(run_dir)
++        except Exception as exc:
++            cleanup_status = "failed"
++            error = _bounded_cleanup_error(exc)
++
++        after_sha256 = _result_digest(result_path)
++        after_binding = _sealed_result_binding(result_path)
++        if after_sha256 != before_sha256 or after_binding != binding:
++            raise ExperimentWorkspaceError(
++                "sealed result changed while cleaning the disposable snapshot"
++            )
++        receipt = {
++            "schema_version": CLEAN_SNAPSHOT_CLEANUP_SCHEMA_VERSION,
++            "experiment_run_id": binding["experiment_run_id"],
++            "protocol_sha256": binding["protocol_sha256"],
++            "run_manifest_sha256": binding["run_manifest_sha256"],
++            "cleaned_at": cleaned_at or _utc_timestamp(),
++            "cleanup_status": cleanup_status,
++            "snapshot_relative_path": SNAPSHOT_DIRECTORY_NAME,
++            "clean_snapshot_attestation_sha256": hashlib.sha256(
++                attestation_path.read_bytes()
++            ).hexdigest(),
++            "sealed_result_relative_path": (
++                _SEALED_RESULT_RELATIVE_PATH.as_posix()
++            ),
++            "sealed_result_bundle_sha256": binding["bundle_sha256"],
++            "sealed_result_sha256_before_cleanup": before_sha256,
++            "sealed_result_sha256_after_cleanup": after_sha256,
++            "result_preserved": True,
++            "error": error,
++        }
++        validate_clean_snapshot_cleanup_receipt(receipt)
++        receipt_path.parent.mkdir(mode=0o700, exist_ok=True)
++        publish_immutable_json(
++            receipt_path,
++            receipt,
++            label="clean snapshot cleanup receipt",
++        )
++        published = load_clean_snapshot_cleanup_receipt(run_dir)
++        if published is None:
++            raise ExperimentWorkspaceError(
++                "clean snapshot cleanup receipt publication disappeared"
++            )
++        return published
++
+ 
+-    after_sha256 = _result_digest(result_path)
+-    if after_sha256 != before_sha256:
++def load_clean_snapshot_cleanup_receipt(run_dir):
++    """Load and bind the immutable cleanup receipt to current sealed evidence."""
++
++    run_dir = _safe_run_directory(run_dir)
++    receipt_path = run_dir / CLEANUP_RECEIPT_RELATIVE_PATH
++    if not receipt_path.exists() and not receipt_path.is_symlink():
++        return None
++    if receipt_path.is_symlink() or not receipt_path.is_file():
+         raise ExperimentWorkspaceError(
+-            "sealed result changed while cleaning the disposable snapshot"
++            "clean snapshot cleanup receipt is missing or unsafe"
+         )
+-    record["sealed_result_sha256_after_cleanup"] = after_sha256
+-    return record
++    payload = receipt_path.read_bytes()
++    try:
++        receipt = json.loads(payload.decode("utf-8"))
++    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
++        raise ExperimentWorkspaceError(
++            "clean snapshot cleanup receipt is not valid UTF-8 JSON"
++        ) from exc
++    if payload != canonical_json_bytes(receipt) + b"\n":
++        raise ExperimentWorkspaceError(
++            "clean snapshot cleanup receipt is not canonically published"
++        )
++    validate_clean_snapshot_cleanup_receipt(receipt)
++    if receipt["experiment_run_id"] != run_dir.name:
++        raise ExperimentWorkspaceError(
++            "clean snapshot cleanup receipt differs from the run directory"
++        )
++    attestation_path = run_dir / ATTESTATION_FILE_NAME
++    load_clean_snapshot_attestation(attestation_path)
++    if (
++        hashlib.sha256(attestation_path.read_bytes()).hexdigest()
++        != receipt["clean_snapshot_attestation_sha256"]
++    ):
++        raise ExperimentWorkspaceError(
++            "clean snapshot cleanup receipt attestation binding changed"
++        )
++    snapshot_path = run_dir / receipt["snapshot_relative_path"]
++    result_path = _safe_result_path(
++        run_dir,
++        snapshot_path,
++        run_dir / receipt["sealed_result_relative_path"],
++    )
++    binding = _sealed_result_binding(
++        result_path,
++        expected_bundle_sha256=receipt[
++            "sealed_result_bundle_sha256"
++        ],
++    )
++    expected_binding = {
++        "experiment_run_id": receipt["experiment_run_id"],
++        "protocol_sha256": receipt["protocol_sha256"],
++        "run_manifest_sha256": receipt["run_manifest_sha256"],
++        "bundle_sha256": receipt["sealed_result_bundle_sha256"],
++    }
++    if binding != expected_binding:
++        raise ExperimentWorkspaceError(
++            "clean snapshot cleanup receipt sealed-result binding changed"
++        )
++    current_sha256 = _result_digest(result_path)
++    if (
++        receipt["sealed_result_sha256_before_cleanup"]
++        != receipt["sealed_result_sha256_after_cleanup"]
++        or current_sha256
++        != receipt["sealed_result_sha256_after_cleanup"]
++    ):
++        raise ExperimentWorkspaceError(
++            "clean snapshot cleanup receipt result digest changed"
++        )
++    return {
++        "receipt_path": str(receipt_path),
++        "receipt_sha256": hashlib.sha256(payload).hexdigest(),
++        "receipt": receipt,
++    }
++
++
++def validate_clean_snapshot_cleanup_receipt(receipt):
++    schema_path = (
++        Path(__file__).resolve().parents[2]
++        / "schemas"
++        / "experiment_clean_snapshot_cleanup.schema.json"
++    )
++    try:
++        schema = json.loads(schema_path.read_text(encoding="utf-8"))
++    except (OSError, json.JSONDecodeError) as exc:
++        raise ExperimentWorkspaceError(
++            "clean snapshot cleanup receipt schema is unavailable"
++        ) from exc
++    validator = Draft202012Validator(schema, format_checker=FormatChecker())
++    errors = sorted(
++        validator.iter_errors(receipt),
++        key=lambda item: list(item.absolute_path),
++    )
++    if errors:
++        first = errors[0]
++        location = ".".join(
++            str(item) for item in first.absolute_path
++        ) or "<root>"
++        raise ExperimentWorkspaceError(
++            "clean snapshot cleanup receipt schema validation failed at "
++            f"{location}: {first.message}"
++        )
++    return receipt
+ 
+ 
+ def _inspect_source(repository, *, inventory_limit):
+@@ -679,6 +849,114 @@ def _safe_result_path(run_dir, snapshot_path, sealed_result_path):
+     return result_path
+ 
+ 
++def _sealed_result_binding(result_path, *, expected_bundle_sha256=None):
++    result_path = Path(result_path)
++    if result_path.is_symlink() or not result_path.is_dir():
++        raise ExperimentWorkspaceError(
++            "sealed result directory is missing or unsafe"
++        )
++    try:
++        names = {entry.name for entry in os.scandir(result_path)}
++    except OSError as exc:
++        raise ExperimentWorkspaceError(
++            "sealed result directory is unreadable"
++        ) from exc
++    if names != {
++        _SEALED_RESULT_FILE_NAME,
++        _SEALED_RESULT_DIGEST_FILE_NAME,
++    }:
++        raise ExperimentWorkspaceError(
++            "sealed result directory fields are invalid"
++        )
++    payload_path = result_path / _SEALED_RESULT_FILE_NAME
++    digest_path = result_path / _SEALED_RESULT_DIGEST_FILE_NAME
++    if (
++        payload_path.is_symlink()
++        or digest_path.is_symlink()
++        or not payload_path.is_file()
++        or not digest_path.is_file()
++    ):
++        raise ExperimentWorkspaceError(
++            "sealed result files are missing or unsafe"
++        )
++    payload = payload_path.read_bytes()
++    try:
++        value = json.loads(payload.decode("utf-8"))
++    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
++        raise ExperimentWorkspaceError(
++            "sealed result payload is invalid"
++        ) from exc
++    if payload != canonical_json_bytes(value):
++        raise ExperimentWorkspaceError(
++            "sealed result payload is not canonical"
++        )
++    bundle_sha256 = hashlib.sha256(payload).hexdigest()
++    expected_sidecar = (
++        f"{bundle_sha256}  {_SEALED_RESULT_FILE_NAME}\n"
++    )
++    try:
++        sidecar = digest_path.read_text(encoding="ascii")
++    except (OSError, UnicodeError) as exc:
++        raise ExperimentWorkspaceError(
++            "sealed result digest sidecar is unreadable"
++        ) from exc
++    if sidecar != expected_sidecar:
++        raise ExperimentWorkspaceError(
++            "sealed result digest sidecar mismatch"
++        )
++    if (
++        expected_bundle_sha256 is not None
++        and bundle_sha256 != expected_bundle_sha256
++    ):
++        raise ExperimentWorkspaceError(
++            "sealed result bundle digest differs from cleanup receipt"
++        )
++    binding = {
++        "experiment_run_id": value.get("experiment_run_id"),
++        "protocol_sha256": value.get("protocol_sha256"),
++        "run_manifest_sha256": value.get("run_manifest_sha256"),
++        "bundle_sha256": bundle_sha256,
++    }
++    if (
++        not isinstance(binding["experiment_run_id"], str)
++        or not binding["experiment_run_id"]
++        or any(
++            not isinstance(binding[field], str)
++            or re.fullmatch(r"[0-9a-f]{64}", binding[field]) is None
++            for field in (
++                "protocol_sha256",
++                "run_manifest_sha256",
++                "bundle_sha256",
++            )
++        )
++    ):
++        raise ExperimentWorkspaceError(
++            "sealed result cleanup identity is invalid"
++        )
++    return binding
++
++
++@contextmanager
++def _cleanup_lock(run_dir):
++    lock_path = Path(run_dir) / ".clean-snapshot-cleanup.lock"
++    descriptor = os.open(
++        lock_path,
++        os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
++        0o600,
++    )
++    try:
++        fcntl.flock(descriptor, fcntl.LOCK_EX)
++        yield
++    finally:
++        fcntl.flock(descriptor, fcntl.LOCK_UN)
++        os.close(descriptor)
++
++
++def _bounded_cleanup_error(exc):
++    value = f"{type(exc).__name__}: {exc}"
++    return value[:4096]
++
++
+ def _git(cwd, *arguments, check=True):
+     command = ["git"]
+     if cwd is not None:
+@@ -905,6 +1183,16 @@ def _fsync_result_tree(path):
+             os.close(fd)
+ 
+ 
++def _fsync_directory_path(path):
++    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
++    flags |= getattr(os, "O_NOFOLLOW", 0)
++    descriptor = os.open(path, flags)
++    try:
++        os.fsync(descriptor)
++    finally:
++        os.close(descriptor)
++
++
+ def _utc_timestamp():
+     return (
+         datetime.now(UTC)

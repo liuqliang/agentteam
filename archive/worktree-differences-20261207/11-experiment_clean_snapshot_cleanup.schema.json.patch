@@ -1,0 +1,77 @@
+diff --git a/experiments/native_agentteam_runtime/schemas/experiment_clean_snapshot_cleanup.schema.json b/experiments/native_agentteam_runtime/schemas/experiment_clean_snapshot_cleanup.schema.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..6b2e454421dd3d8c8dd5fc28267d296fa0d353ff
+--- /dev/null
++++ b/experiments/native_agentteam_runtime/schemas/experiment_clean_snapshot_cleanup.schema.json
+@@ -0,0 +1,71 @@
++{
++  "$schema": "https://json-schema.org/draft/2020-12/schema",
++  "$id": "https://agentteam.local/schemas/experiment_clean_snapshot_cleanup.schema.json",
++  "title": "AgentTeam immutable clean-snapshot cleanup receipt",
++  "type": "object",
++  "additionalProperties": false,
++  "required": [
++    "schema_version",
++    "experiment_run_id",
++    "protocol_sha256",
++    "run_manifest_sha256",
++    "cleaned_at",
++    "cleanup_status",
++    "snapshot_relative_path",
++    "clean_snapshot_attestation_sha256",
++    "sealed_result_relative_path",
++    "sealed_result_bundle_sha256",
++    "sealed_result_sha256_before_cleanup",
++    "sealed_result_sha256_after_cleanup",
++    "result_preserved",
++    "error"
++  ],
++  "properties": {
++    "schema_version": {
++      "const": "experiment_clean_snapshot_cleanup.v1"
++    },
++    "experiment_run_id": {
++      "type": "string",
++      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"
++    },
++    "protocol_sha256": {"$ref": "#/$defs/sha256"},
++    "run_manifest_sha256": {"$ref": "#/$defs/sha256"},
++    "cleaned_at": {"type": "string", "format": "date-time"},
++    "cleanup_status": {
++      "enum": ["removed", "already_absent", "failed"]
++    },
++    "snapshot_relative_path": {"const": "repository"},
++    "clean_snapshot_attestation_sha256": {"$ref": "#/$defs/sha256"},
++    "sealed_result_relative_path": {"const": "results/terminal"},
++    "sealed_result_bundle_sha256": {"$ref": "#/$defs/sha256"},
++    "sealed_result_sha256_before_cleanup": {"$ref": "#/$defs/sha256"},
++    "sealed_result_sha256_after_cleanup": {"$ref": "#/$defs/sha256"},
++    "result_preserved": {"const": true},
++    "error": {
++      "oneOf": [
++        {"type": "null"},
++        {"type": "string", "minLength": 1, "maxLength": 4096}
++      ]
++    }
++  },
++  "allOf": [
++    {
++      "if": {
++        "properties": {"cleanup_status": {"const": "failed"}},
++        "required": ["cleanup_status"]
++      },
++      "then": {
++        "properties": {"error": {"type": "string", "minLength": 1}}
++      },
++      "else": {
++        "properties": {"error": {"type": "null"}}
++      }
++    }
++  ],
++  "$defs": {
++    "sha256": {
++      "type": "string",
++      "pattern": "^[0-9a-f]{64}$"
++    }
++  }
++}

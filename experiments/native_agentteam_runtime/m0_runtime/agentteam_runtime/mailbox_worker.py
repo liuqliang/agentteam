@@ -117,7 +117,7 @@ class ProviderSessionCoordinator:
                     "requested_provider_session_id": requested_session,
                     "provider_session_lock_held": True,
                     "provider_project_binding_valid": True,
-                    "provider_usage_scope": "session_cumulative",
+                    "provider_usage_scope": payload.get("provider_usage_scope"),
                 }
                 if resume_mode == "explicit":
                     context.update(
@@ -126,6 +126,11 @@ class ProviderSessionCoordinator:
                             requested_session,
                         )
                     )
+                    declared_source = (payload.get("context_reuse") or {}).get("source_invocation_id")
+                    if declared_source and context.get("provider_predecessor_invocation_id") != declared_source:
+                        raise ProviderSessionProjectBindingError(
+                            "provider session no longer matches the declared work-unit predecessor"
+                        )
                 else:
                     context.update(
                         {
@@ -227,10 +232,7 @@ class FileMailboxWorker:
                 worktree_path=worktree_path,
             )
 
-        runtime_adapter = _runtime_adapter_for_dispatch(
-            self.runtime_adapter,
-            message,
-        )
+        runtime_adapter = self.runtime_adapter
 
         authority_root = _invocation_authority_root(
             message,
@@ -263,6 +265,7 @@ class FileMailboxWorker:
         else:
             runtime_message = message
             try:
+                runtime_adapter = _runtime_adapter_for_dispatch(self.runtime_adapter, message)
                 validate_review_dispatch_context(
                     message.get("payload", {}).get(
                         "independent_review_contract"
@@ -484,9 +487,14 @@ def _runtime_adapter_for_dispatch(runtime_adapter, message):
     route = validate_model_route(
         (message.get("payload") or {}).get("model_routing")
     )
-    if route is None or not isinstance(runtime_adapter, CodexRuntimeAdapter):
+    if not isinstance(runtime_adapter, CodexRuntimeAdapter):
         return runtime_adapter
+    mode, requested_session = _provider_resume_request(message.get("payload") or {}, runtime_adapter)
     tool_route = (message.get("payload") or {}).get("tool_budget_routing")
+    if (route is None and tool_route is None
+            and requested_session == runtime_adapter.resume_session_id
+            and (mode == "resume_last") == runtime_adapter.resume_last):
+        return runtime_adapter
     command = runtime_adapter.command
     if isinstance(tool_route, dict) and isinstance(tool_route.get("policy"), dict):
         command = replace_codex_context_policy_arguments(
@@ -495,16 +503,16 @@ def _runtime_adapter_for_dispatch(runtime_adapter, message):
         )
     return CodexRuntimeAdapter(
         command=command,
-        model=route["model"],
-        reasoning_profile=route["reasoning_profile"],
+        model=route["model"] if route else runtime_adapter.model,
+        reasoning_profile=route["reasoning_profile"] if route else runtime_adapter.reasoning_profile,
         sandbox=runtime_adapter.sandbox,
         timeout_seconds=runtime_adapter.timeout_seconds,
         extra_args=runtime_adapter.extra_args,
         fallback_worktree_path=runtime_adapter.fallback_worktree_path,
         output_dir=runtime_adapter.output_dir,
         progress_interval_seconds=runtime_adapter.progress_interval_seconds,
-        resume_session_id=runtime_adapter.resume_session_id,
-        resume_last=runtime_adapter.resume_last,
+        resume_session_id=requested_session,
+        resume_last=mode == "resume_last",
         systemd_runner_factory=runtime_adapter.systemd_runner_factory,
     )
 
@@ -1115,6 +1123,7 @@ def _bind_provider_session_project(namespace_dir, payload, *, authority_root):
 
 def _provider_predecessor_context(lifecycle_root, provider_session_id):
     terminals = []
+    native_terminals = []
     root = Path(lifecycle_root)
     if root.exists():
         for path in sorted(root.glob("**/model_invocations/*/terminal.json")):
@@ -1124,6 +1133,8 @@ def _provider_predecessor_context(lifecycle_root, provider_session_id):
                 continue
             if terminal.get("provider_session_id") != provider_session_id:
                 continue
+            if terminal.get("backend") == "codex" and terminal.get("invocation_id"):
+                native_terminals.append((path, terminal))
             turn_id = terminal.get("provider_turn_id")
             invocation_id = terminal.get("invocation_id")
             if not isinstance(turn_id, str) or not turn_id:
@@ -1143,6 +1154,9 @@ def _provider_predecessor_context(lifecycle_root, provider_session_id):
         if item[1].get("provider_turn_id") not in referenced_turn_ids
     ]
     if len(tips) != 1:
+        native = _native_codex_predecessor(native_terminals, provider_session_id)
+        if native is not None:
+            return native
         return {
             "provider_lineage_status": "unresolved",
             "provider_predecessor_invocation_id": None,
@@ -1175,6 +1189,41 @@ def _provider_predecessor_context(lifecycle_root, provider_session_id):
         "provider_predecessor_usage_snapshot": snapshot,
         "previous_provider_session_id": provider_session_id,
         "previous_provider_turn_id": terminal["provider_turn_id"],
+        "previous_invocation_id": terminal["invocation_id"],
+    }
+
+
+def _native_codex_predecessor(terminals, session_id):
+    # Native exec supplies a thread ID, not a turn ID. Resume does not imply
+    # session-cumulative usage; keep lineage and accounting scope separate.
+    by_id = {terminal["invocation_id"]: (path, terminal) for path, terminal in terminals}
+    referenced = {terminal.get("provider_predecessor_invocation_id") for _, terminal in terminals}
+    tips = [value for key, value in by_id.items() if key not in referenced]
+    if len(tips) != 1:
+        return None
+    path, terminal = tips[0]
+    if terminal.get("terminal_status") != "completed" or terminal.get("provider_turn_id"):
+        return None
+    try:
+        stdout = path.with_name("stdout.jsonl").read_text(encoding="utf-8")
+        events = [json.loads(line) for line in stdout.splitlines() if line.strip()]
+    except (OSError, ValueError):
+        return None
+    threads = {event.get("thread_id") for event in events if isinstance(event, dict) and event.get("type") == "thread.started"}
+    if threads != {session_id}:
+        return None
+    from .token_usage import parse_terminal_usage_from_jsonl
+
+    usage = parse_terminal_usage_from_jsonl(stdout, provider_usage_scope="invocation")
+    if not usage or usage.get("usage_status") != "reported":
+        return None
+    return {
+        "provider_lineage_status": "native_exec_invocation",
+        "provider_predecessor_invocation_id": terminal["invocation_id"],
+        "provider_predecessor_turn_id": None,
+        "provider_predecessor_usage_snapshot": None,
+        "previous_provider_session_id": session_id,
+        "previous_provider_turn_id": None,
         "previous_invocation_id": terminal["invocation_id"],
     }
 

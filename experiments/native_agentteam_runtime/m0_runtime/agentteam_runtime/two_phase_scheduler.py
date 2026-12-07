@@ -8,8 +8,16 @@ from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from .work_units import (
+    WORK_UNIT_FIELDS,
+    accepted_continuation_context,
+    context_signature,
+    select_continuation,
+)
+
 from .m0_runtime import (
     SystemClock,
+    _all_expected_runtime_artifacts_verified,
     _append_jsonl,
     _create_git_worktree,
     _event,
@@ -61,10 +69,13 @@ from .git_code_state import (
     restore_attempt_workspace,
 )
 from .decision_runtime import (
+    DecisionRuntimeError,
     inherited_decision_id,
     load_run_decision_binding,
     record_integration_acceptance,
+    record_task_graph_revision,
     require_active_inherited_decision,
+    restore_task_graph_decisions,
 )
 from .independent_review import (
     IndependentReviewError,
@@ -115,12 +126,14 @@ from .model_invocation import (
     import_registered_controller_lifecycles,
 )
 from .task_proposal import normalize_evidence_summary, normalize_task_proposal
+from .task_graph import TASK_GRAPH_V2, TaskGraph, apply_requirement_delivery, load_task_graph_contract, task_plan_node
 from .token_usage import aggregate_token_usage, token_usage_from_result
 
 
 _STOP_SCHEDULER_STATUSES = {"stopped", "stop_requested"}
 _RUN_LOOP_TERMINAL_STATUSES = _STOP_SCHEDULER_STATUSES | {
     "budget_stopped",
+    "final_verification_failed",
     "interrupted",
 }
 WORKER_OUTBOX_PUBLICATION_GRACE_SECONDS = 30.0
@@ -171,6 +184,7 @@ class TwoPhaseFileScheduler:
         lease_timeout_seconds=900,
         integrate_accepted_patch=False,
         integration_verification_command=None,
+        final_candidate_verification_command=None,
         integration_verification_timeout_seconds=1800,
         initial_integration_base_ref=None,
         commit_verified_integration=False,
@@ -252,6 +266,9 @@ class TwoPhaseFileScheduler:
         self.lease_timeout_seconds = lease_timeout_seconds
         self.integrate_accepted_patch = integrate_accepted_patch
         self.integration_verification_command = integration_verification_command
+        self.final_candidate_verification_command = (
+            final_candidate_verification_command
+        )
         self.integration_verification_timeout_seconds = (
             integration_verification_timeout_seconds
         )
@@ -301,6 +318,28 @@ class TwoPhaseFileScheduler:
         self.run_id = "RUN-TWO-PHASE-SCHEDULER"
         self.decision_binding = load_run_decision_binding(self.output_dir)
         self.state = self._load_or_create_state()
+        if "task_graph_contract" not in self.state:
+            self.state["task_graph_contract"] = load_task_graph_contract(
+                self.backlog_path, self.state["backlog"]
+            )
+        initial_backlog = _read_json(self.backlog_path)
+        input_version = initial_backlog.get("task_graph_schema_version", "task_graph.v1")
+        if input_version != self.state["task_graph_contract"].get("schema_version", "task_graph.v1"):
+            raise ValueError("input and retained task graph versions differ; implicit migration is forbidden")
+        if self.state["task_graph_contract"].get("schema_version") == TASK_GRAPH_V2:
+            if load_task_graph_contract(self.backlog_path, initial_backlog) != self.state["task_graph_contract"]:
+                raise ValueError("retained task graph contract conflicts with initial authority")
+            if not self.state.get("task_graph_revisions") and (
+                TaskGraph(initial_backlog, contract=self.state["task_graph_contract"]).plan_sha256
+                != self._task_graph().plan_sha256
+            ):
+                raise ValueError("task graph changed without an adopted revision")
+        self.decision_binding = restore_task_graph_decisions(
+            self.decision_binding, self.state.get("task_graph_revisions", []),
+            backlog=self.state["backlog"], initial_backlog=initial_backlog,
+            graph_contract=self.state["task_graph_contract"],
+        )
+        self._task_graph()
         bootstrap_completed_runtime_artifacts(
             self.output_dir,
             self.project_root,
@@ -756,6 +795,7 @@ class TwoPhaseFileScheduler:
             if step["step_status"] == "processed"
         ]
         return {
+            "task_graph": self._task_graph().summary(),
             "scheduler_status": self.state["scheduler_status"],
             "processed_task_ids": processed_task_ids,
             "step_count": len(self.state["steps"]),
@@ -774,6 +814,9 @@ class TwoPhaseFileScheduler:
                 self.state.get("experiment_budget_state")
             ),
             "integration_active": self.state.get("integration_active", False),
+            "final_candidate_verification": deepcopy(
+                self.state.get("final_candidate_verification")
+            ),
             "inflight_migration_budget_per_logical_task": (
                 INFLIGHT_MIGRATION_BUDGET_PER_LOGICAL_TASK
             ),
@@ -789,6 +832,43 @@ class TwoPhaseFileScheduler:
 
     def complete_verified_backlog(self, tick_count):
         """Project verified idle without claiming gated milestone completion."""
+        graph = self._task_graph()
+        if graph.requirements and graph.summary()["goal_status"] != "awaiting_acceptance":
+            self.state["scheduler_status"] = "blocked"
+            self._write_state()
+            self._emit_run_event_once(
+                "run_failed",
+                self._run_event_payload("blocked", {"task_graph": graph.summary()}),
+            )
+            return {
+                "scheduler_status": "blocked",
+                "milestone_status": "incomplete",
+                "reason": "semantic_authority_required" if graph.open_semantic_gap_ids else (
+                    "unassigned_requirements" if graph.unassigned_requirement_ids else "task_graph_incomplete"
+                ),
+                "next_action": None,
+            }
+        final_verification = self._complete_final_candidate_verification(
+            tick_count
+        )
+        if final_verification is not None and final_verification[
+            "final_candidate_verification_status"
+        ] == "failed":
+            self.state["scheduler_status"] = "final_verification_failed"
+            self._write_state()
+            self._emit_run_event_once(
+                "run_failed",
+                self._run_event_payload(
+                    "final_verification_failed",
+                    {"tick_count": tick_count, **final_verification},
+                ),
+            )
+            return {
+                "scheduler_status": "final_verification_failed",
+                "milestone_status": "final_verification_failed",
+                "next_action": None,
+                **final_verification,
+            }
         if not self._requires_post_backlog_gates():
             self._emit_run_event_once(
                 "run_completed",
@@ -822,6 +902,98 @@ class TwoPhaseFileScheduler:
             "milestone_status": "awaiting_post_backlog_gates",
             "next_action": next_action,
         }
+
+    def _complete_final_candidate_verification(self, tick_count):
+        if self.final_candidate_verification_command is None:
+            return None
+        backlog_items = self.state.get("backlog", {}).get("items", [])
+        if not backlog_items or not all(
+            task.get("backlog_status") == "done" for task in backlog_items
+        ):
+            return None
+        baseline = self.state.get("integration_baseline", {})
+        worktree_path = baseline.get("integration_baseline_worktree_path")
+        if not worktree_path and self.project_root is not None:
+            worktree_path = str(self.project_root)
+        identity = self._verification_identity(worktree_path, self.final_candidate_verification_command)
+        retained = self.state.get("final_candidate_verification")
+        if (
+            isinstance(retained, dict) and identity["cacheable"]
+            and retained.get("verification_identity") == identity
+            and retained.get("final_candidate_verification_status") in {"passed", "failed"}
+        ):
+            return deepcopy(retained)
+        if not worktree_path:
+            verification = {
+                "final_candidate_verification_status": "failed",
+                "final_candidate_verification_exit_code": None,
+                "final_candidate_verification_stdout": "",
+                "final_candidate_verification_stderr": "",
+                "final_candidate_verification_failure_reason": (
+                    "candidate_worktree_unavailable"
+                ),
+                "final_candidate_verification_command": list(
+                    self.final_candidate_verification_command
+                ),
+            }
+        else:
+            result = run_integration_verification(
+                self.final_candidate_verification_command,
+                worktree_path,
+                timeout_seconds=self.integration_verification_timeout_seconds,
+            )
+            verification = {
+                key.replace(
+                    "integration_verification",
+                    "final_candidate_verification",
+                ): value
+                for key, value in result.items()
+            }
+            verification["final_candidate_verification_command"] = list(
+                self.final_candidate_verification_command
+            )
+            verification["final_candidate_worktree_path"] = str(worktree_path)
+            after = self._verification_identity(worktree_path, self.final_candidate_verification_command)
+            if (identity["head_sha"], identity["tracked_diff_sha256"]) != (
+                after["head_sha"], after["tracked_diff_sha256"]
+            ):
+                verification["final_candidate_verification_status"] = "failed"
+                verification["final_candidate_verification_failure_reason"] = "candidate_changed_during_verification"
+        verification["verification_identity"] = identity
+        self.state["final_candidate_verification"] = deepcopy(verification)
+        self._write_state()
+        event_type = (
+            "final_candidate_verified"
+            if verification["final_candidate_verification_status"] == "passed"
+            else "final_candidate_verification_failed"
+        )
+        self._emit_run_event_once(
+            event_type,
+            self._run_event_payload(
+                verification["final_candidate_verification_status"],
+                {"tick_count": tick_count, **verification},
+            ),
+            identity=canonical_json_sha256(identity),
+        )
+        return verification
+
+    def _verification_identity(self, worktree_path, command):
+        identity = {
+            "plan_sha256": self._task_graph().plan_sha256,
+            "worktree_path": str(Path(worktree_path).resolve()) if worktree_path else None,
+            "command": list(command), "timeout_seconds": self.integration_verification_timeout_seconds,
+            "head_sha": None, "tracked_diff_sha256": None, "cacheable": False,
+        }
+        if worktree_path:
+            try:
+                identity.update(
+                    head_sha=_git_output(worktree_path, "rev-parse", "HEAD"),
+                    tracked_diff_sha256=hashlib.sha256(_git_bytes(worktree_path, "diff", "--binary", "HEAD")).hexdigest(),
+                    cacheable=not bool(_git_output(worktree_path, "status", "--porcelain", "--untracked-files=normal")),
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+        return identity
 
     def _requires_post_backlog_gates(self):
         return (
@@ -888,9 +1060,11 @@ class TwoPhaseFileScheduler:
         }
 
     def _dispatch_task(self, agent_pool, task):
+        graph_version = self.state["task_graph_contract"].get("schema_version", "task_graph.v1")
         decision_id = require_active_inherited_decision(
             self.decision_binding,
             task["task_id"],
+            check_ancestors=graph_version == TASK_GRAPH_V2,
         )
         if decision_id is not None:
             task["decision_id"] = decision_id
@@ -943,6 +1117,8 @@ class TwoPhaseFileScheduler:
             if (
                 task.get("write_scope")
                 or self.experiment_runtime_context is not None
+                or (graph_version == TASK_GRAPH_V2 and self.project_root is not None
+                    and task.get("task_kind") != "decompose_backlog")
             )
             else None
         )
@@ -1058,6 +1234,10 @@ class TwoPhaseFileScheduler:
 
         if self.project_root and worktree_id:
             integration_baseline = self._ensure_integration_baseline() if self.integrate_accepted_patch else None
+            if graph_version == TASK_GRAPH_V2 and integration_baseline is None:
+                retained_baseline = self.state.get("integration_baseline", {})
+                if retained_baseline.get("integration_baseline_worktree_path"):
+                    integration_baseline = self._ensure_integration_baseline()
             if self.independent_attempt_workspaces:
                 worktree_path, branch = (
                     create_independent_attempt_workspace(
@@ -1089,6 +1269,27 @@ class TwoPhaseFileScheduler:
                         else None
                     ),
                 )
+            if graph_version == TASK_GRAPH_V2 and integration_baseline is None:
+                integration_baseline = {
+                    "integration_baseline_branch": "HEAD",
+                    "integration_baseline_head_sha": _git_output(worktree_path, "rev-parse", "HEAD"),
+                }
+        signature = context_signature(task, _agent_runtime_profile(agent_pool, agent), model_route)
+        context_reuse = None
+        if task.get("continuation_of"):
+            context_reuse = select_continuation(
+                task, signature=signature,
+                baseline_sha=(integration_baseline or {}).get("integration_baseline_head_sha"),
+                steps=self.state["steps"], inflight=self.state["inflight_attempts"],
+            )
+            if invocation_context.get("provider_resume_mode") != "new":
+                context_reuse = {"mode": "configured", "reason": "explicit_runtime_profile"}
+            elif context_reuse["mode"] == "explicit":
+                invocation_context.update({
+                    "provider_resume_mode": "explicit",
+                    "requested_provider_session_id": context_reuse["provider_session_id"],
+                })
+                invocation_context = hydrate_provider_predecessor_context(invocation_context, self.events_path)
         materialized_input_artifacts = self._materialize_input_artifacts(
             runtime_input_artifact_producers,
             worktree_path,
@@ -1176,9 +1377,20 @@ class TwoPhaseFileScheduler:
                 "milestone_id": task.get("milestone_id"),
                 "default_worker_role": task.get("default_worker_role"),
                 "planner_context_path": task.get("planner_context_path"),
+                "task_graph_schema_version": graph_version,
+                **(
+                    {"decomposition_wave": task["decomposition_wave"]}
+                    if "decomposition_wave" in task else {}
+                ),
                 "objective": task["objective"],
                 "goal_alignment": task.get("goal_alignment"),
+                **{
+                    field: task[field]
+                    for field in ("depends_on", "requirement_ids", "acceptance_criteria", "acceptance_bindings", *WORK_UNIT_FIELDS)
+                    if field in task
+                },
                 "required_deliverables": task.get("required_deliverables", []),
+                **({"context_reuse": context_reuse} if context_reuse else {}),
                 "read_scope": task["read_scope"],
                 "write_scope": task["write_scope"],
                 "input_artifacts": task.get("input_artifacts", []),
@@ -1203,7 +1415,9 @@ class TwoPhaseFileScheduler:
                     if (
                         self.experiment_runtime_context is None
                         and self.integrate_accepted_patch
-                        and self.integration_verification_command
+                        and self._task_delta_verification_command(
+                            task["task_id"]
+                        )
                     )
                     else {}
                 ),
@@ -1386,6 +1600,12 @@ class TwoPhaseFileScheduler:
         )
 
         inflight = {
+            **({
+                "task_plan_sha256": canonical_json_sha256(task_plan_node(task, include_execution_contract=True)),
+                "goal_contract_sha256": canonical_json_sha256(self.state["task_graph_contract"]),
+            } if graph_version == TASK_GRAPH_V2 else {}),
+            **({"context_signature": signature} if signature else {}),
+            **({"context_reuse": context_reuse} if context_reuse else {}),
             "step_id": step_id,
             "step_dir": str(step_dir),
             "task_id": task["task_id"],
@@ -1507,10 +1727,28 @@ class TwoPhaseFileScheduler:
             diff_audit,
             patch_path,
             integrate_accepted_patch=self.integrate_accepted_patch,
-            integration_verification_command=self.integration_verification_command,
+            integration_verification_command=(
+                self._task_delta_verification_command(inflight["task_id"])
+            ),
         )
         if deferred_verification is not None:
             outcome = deferred_verification["outcome"]
+        if self._task_graph().explicit_delivery:
+            try:
+                active_decision = require_active_inherited_decision(
+                    self.decision_binding, task["task_id"], check_ancestors=True,
+                )
+                if (
+                    active_decision != inflight.get("decision_id")
+                    or inflight.get("task_plan_sha256") != canonical_json_sha256(task_plan_node(task, include_execution_contract=True))
+                    or inflight.get("goal_contract_sha256") != canonical_json_sha256(self.state["task_graph_contract"])
+                ):
+                    raise ValueError("task contract or authority changed while the attempt was running")
+            except (ValueError, DecisionRuntimeError) as exc:
+                outcome = {
+                    "validation_status": "rejected", "failure_category": "task_graph_authority_changed",
+                    "retryable": False, "semantic_review_reasons": [str(exc)],
+                }
         runtime_artifacts = []
         permission_request = (
             _permission_request_payload(inflight, runtime_result)
@@ -1536,6 +1774,7 @@ class TwoPhaseFileScheduler:
             else inflight["agent_id"]
         )
         result = {
+            **({"context_reuse": inflight["context_reuse"]} if inflight.get("context_reuse") else {}),
             "task_id": inflight["task_id"],
             "milestone_id": task.get("milestone_id"),
             "agent_id": inflight["agent_id"],
@@ -1802,6 +2041,12 @@ class TwoPhaseFileScheduler:
                 diff_audit["runtime_artifact_digests"],
             )
             result["runtime_artifacts"] = runtime_artifacts
+        continuation = accepted_continuation_context(
+            inflight, result,
+            accepted_head_sha=result.get("verified_integration_head_sha") or result.get("integration_baseline_commit_sha"),
+        )
+        if continuation is not None:
+            result["continuation_context"] = continuation
         if self.decision_binding is not None and code_state is not None:
             evidence_artifact = publish_attempt_evidence(
                 self.decision_binding,
@@ -2274,11 +2519,78 @@ class TwoPhaseFileScheduler:
                 allowed_roles=context["available_agent_roles"],
                 allowed_write_scopes=context["allowed_write_scopes"],
             )
-        except ValueError as exc:
+            graph = self._task_graph()
+            if graph.explicit_delivery and normalized.get("task_graph_schema_version") != TASK_GRAPH_V2:
+                raise ValueError("v2 planner proposal requires explicit task_graph_schema_version and requirement_delivery")
+            if not graph.explicit_delivery and "requirement_delivery" in normalized:
+                raise ValueError("proposal cannot migrate a legacy task graph")
+            if graph.open_semantic_gap_ids:
+                raise ValueError("open semantic gaps require authorized resolution before replanning")
+            expected = context.get("task_graph", {}).get("plan_sha256")
+            proposed_base = normalized.get("base_plan_sha256", expected)
+            if proposed_base is not None and proposed_base != graph.plan_sha256:
+                raise ValueError("stale task graph proposal: adopted plan has changed")
+            if expected is not None and expected != graph.plan_sha256:
+                raise ValueError("stale planner context: adopted plan has changed")
+            if normalized["milestone_id"] != task.get("milestone_id", normalized["milestone_id"]):
+                raise ValueError("task graph proposal cannot change the planner milestone")
+            if any(added["milestone_id"] != normalized["milestone_id"] for added in normalized["tasks"]):
+                raise ValueError("generated tasks must belong to the planner milestone")
+            if graph.requirements:
+                for added in normalized["tasks"]:
+                    if not added.get("requirement_ids") or not added.get("acceptance_bindings"):
+                        raise ValueError("goal-linked generated tasks require requirement_ids and acceptance_bindings")
+                    bound = {item["criterion"] for item in added["acceptance_bindings"]}
+                    if set(added.get("acceptance_criteria", [])).difference(bound):
+                        raise ValueError("generated task has an unbound acceptance criterion")
+                    bound_requirements = {
+                        ref for binding in added["acceptance_bindings"]
+                        for ref in binding["requirement_ids"]
+                    }
+                    if set(added["requirement_ids"]).difference(bound_requirements):
+                        raise ValueError("generated task has a requirement without an acceptance binding")
+            if graph.explicit_delivery:
+                # Reuse the frozen-task command policy before publishing a revision.
+                from .taskpack import _validate_verification_phase_command
+
+                errors = []
+                for added in normalized["tasks"]:
+                    if "task_delta_verification_command" in added:
+                        _validate_verification_phase_command(
+                            added["task_delta_verification_command"],
+                            f"{added['task_id']} task_delta_verification_command",
+                            self.project_root,
+                            errors,
+                        )
+                if errors:
+                    raise ValueError("; ".join(errors))
+            candidate = deepcopy(self.state["backlog"])
+            candidate["items"].extend(normalized["tasks"])
+            if graph.explicit_delivery:
+                candidate = apply_requirement_delivery(candidate, normalized["requirement_delivery"])
+            next_graph = TaskGraph(candidate, contract=self.state["task_graph_contract"])
+            if graph.explicit_delivery and next_graph.plan_sha256 == graph.plan_sha256:
+                raise ValueError("task graph proposal makes no plan change")
+            revision = record_task_graph_revision(
+                self.decision_binding,
+                run_dir=self.output_dir,
+                task_id=task["task_id"],
+                attempt_id=inflight["attempt_id"],
+                created_at=self.clock.now(),
+                created_by=inflight["agent_id"],
+                base_plan_sha256=graph.plan_sha256,
+                plan_sha256=next_graph.plan_sha256,
+                added_tasks=normalized["tasks"],
+                rationale=normalized.get("rationale"),
+                requirement_delivery=normalized.get("requirement_delivery"),
+            )
+        except (ValueError, DecisionRuntimeError) as exc:
             result["decomposition_status"] = "rejected"
             result["generated_task_ids"] = []
             result["failure_category"] = "invalid_task_proposal"
             result["decomposition_error"] = str(exc)
+            result["validation_status"] = "rejected"
+            result["retryable"] = False
             outcome["validation_status"] = "rejected"
             outcome["failure_category"] = "invalid_task_proposal"
             outcome["retryable"] = False
@@ -2292,6 +2604,18 @@ class TwoPhaseFileScheduler:
             generated_task["generated_by_decomposition_task_id"] = task["task_id"]
             generated_task["decomposition_wave"] = decomposition_wave
         self.state["backlog"]["items"].extend(normalized["tasks"])
+        if graph.explicit_delivery:
+            self.state["backlog"]["requirement_delivery"] = candidate["requirement_delivery"]
+        if revision is not None:
+            self.state.setdefault("task_graph_revisions", []).append(revision)
+            if self.decision_binding is not None:
+                for added in normalized["tasks"]:
+                    self.decision_binding["task_bindings"][added["task_id"]] = revision["decision_id"]
+        result["task_graph_revision"] = {
+            "base_plan_sha256": graph.plan_sha256,
+            "plan_sha256": next_graph.plan_sha256,
+            "decision_id": revision["decision_id"] if revision else None,
+        }
         self._record_decomposition_applied(
             task,
             normalized["generated_task_ids"],
@@ -2333,6 +2657,7 @@ class TwoPhaseFileScheduler:
                     "task_status": "done",
                     "update_type": "decomposition_applied",
                     "generated_task_ids": normalized["generated_task_ids"],
+                    "task_graph_revision": result["task_graph_revision"],
                 },
             )
         ] + semantic_escalation_events
@@ -2589,15 +2914,16 @@ class TwoPhaseFileScheduler:
                 ).get("reviewed_code_state", {}).get("commit_sha"),
             }
         if not patch_path:
+            verified_noop = result.get("integration_status") == "verified_noop"
             return {
                 "task_status": "done",
-                "completion_policy": "verified_noop",
+                "completion_policy": "verified_noop" if verified_noop else "accepted_non_code_result",
                 "failure_category": None,
                 "retryable": False,
                 "verified_integration_head_sha": (
                     result.get("integration_baseline_commit_sha")
                     or inflight.get("integration_base_sha")
-                ),
+                ) if verified_noop else None,
             }
         if result.get("integration_status") == "preserved":
             return {
@@ -2752,6 +3078,9 @@ class TwoPhaseFileScheduler:
                     },
                 )
             ]
+        v2_noop = not patch_path and self._task_graph().explicit_delivery
+        if v2_noop and not self._verify_v2_noop(inflight, result, outcome):
+            return []
         if _integration_blocked_by_evidence(result, patch_path):
             result["integration_status"] = "blocked"
             result["integration_block_reason"] = "evidence_incomplete"
@@ -2844,6 +3173,7 @@ class TwoPhaseFileScheduler:
             )
         if not patch_path:
             baseline_head = (
+                inflight.get("integration_base_sha") if v2_noop else
                 self.state.get("integration_baseline", {}).get(
                     "integration_baseline_head_sha"
                 )
@@ -3010,9 +3340,12 @@ class TwoPhaseFileScheduler:
                     },
                 )
             )
-            if self.integration_verification_command:
+            task_delta_verification_command = (
+                self._task_delta_verification_command(inflight["task_id"])
+            )
+            if task_delta_verification_command:
                 verification = run_integration_verification(
-                    self.integration_verification_command,
+                    task_delta_verification_command,
                     integration["integration_worktree_path"],
                     timeout_seconds=(
                         self.integration_verification_timeout_seconds
@@ -3202,6 +3535,60 @@ class TwoPhaseFileScheduler:
             result.update(upsert_integration_queue_item(self.output_dir, result))
         return events
 
+    def _verify_v2_noop(self, inflight, result, outcome):
+        """Verify declared no-change claims on the code the worker actually read."""
+        task = self._task_by_id(inflight["task_id"])
+
+        def reject(reason, *, retryable=False):
+            outcome.update(validation_status="rejected", failure_category=reason, retryable=retryable)
+            result.update(outcome)
+            result.update(integration_status="blocked", integration_block_reason=reason,
+                          integration_noop_status="not_verified")
+            return False
+
+        if _integration_blocked_by_evidence(result, None, include_noop=True):
+            return reject("evidence_incomplete")
+        if self.project_root is None or task.get("task_kind") == "decompose_backlog":
+            result.update(integration_status="not_applicable", integration_noop_status="not_code_verification")
+            return False
+        workspace = inflight.get("worktree_path")
+        baseline = self.state.get("integration_baseline", {})
+        current_path = baseline.get("integration_baseline_worktree_path") or self.project_root
+        try:
+            head = _git_output(workspace, "rev-parse", "HEAD") if workspace else None
+            current_head = _git_output(current_path, "rev-parse", "HEAD")
+        except (OSError, subprocess.SubprocessError):
+            return reject("noop_code_state_unavailable")
+        if head is None or head != inflight.get("integration_base_sha"):
+            return reject("noop_code_state_unavailable")
+        if current_head != head:
+            return reject("noop_baseline_changed", retryable=True)
+        command = self._task_delta_verification_command(inflight["task_id"])
+        additions = _runtime_verification_additions({"output": result.get("runtime_output", {})})
+        if not command and not additions:
+            is_delivery = any(inflight["task_id"] in row["task_ids"] for row in self._task_graph().delivery.values())
+            if is_delivery and not _all_expected_runtime_artifacts_verified(task, result.get("diff_audit")):
+                return reject("noop_verification_unavailable")
+            result.update(integration_status="not_applicable", integration_noop_status="artifact_or_support_only")
+            return False
+        before = self._verification_identity(workspace, command or [])
+        verification = run_integration_verification(
+            command, workspace, timeout_seconds=self.integration_verification_timeout_seconds,
+        ) if command else {"integration_verification_status": "passed"}
+        if verification["integration_verification_status"] == "passed":
+            extra = run_integration_verification_additions(additions, workspace)
+            verification.update(extra)
+            if extra["integration_verification_additions_status"] in {"failed", "rejected"}:
+                verification["integration_verification_status"] = "failed"
+        result.update(verification)
+        result["noop_verification_identity"] = {**before, "verification_additions": deepcopy(additions)}
+        if verification["integration_verification_status"] != "passed":
+            return reject("noop_verification_failed")
+        after = self._verification_identity(workspace, command or [])
+        if (before["head_sha"], before["tracked_diff_sha256"]) != (after["head_sha"], after["tracked_diff_sha256"]):
+            return reject("noop_code_state_changed_during_verification")
+        return True
+
     def _publish_verified_integration_code_state(
         self,
         inflight,
@@ -3269,28 +3656,22 @@ class TwoPhaseFileScheduler:
         }
 
     def _ready_tasks(self):
-        inflight_task_ids = {
-            attempt["task_id"]
-            for attempt in self.state["inflight_attempts"]
-        }
-        done_by_id = {
-            item["task_id"]: item.get("backlog_status") == "done"
-            for item in self.state["backlog"]["items"]
-        }
-        ready = []
-        for task in self.state["backlog"]["items"]:
-            if task["task_id"] in inflight_task_ids:
-                continue
-            if task.get("backlog_status") != "ready":
-                continue
-            if task.get("blockers"):
-                continue
-            if not all(done_by_id.get(dep_id, False) for dep_id in task.get("depends_on", [])):
-                continue
-            if not self._independent_review_authorizes_task(task):
-                continue
-            ready.append(task)
-        return ready
+        graph = self._task_graph()
+        return [
+            graph.tasks[task_id] for task_id in graph.ready_task_ids
+            if self._independent_review_authorizes_task(graph.tasks[task_id])
+        ]
+
+    def _task_graph(self):
+        return TaskGraph(
+            self.state["backlog"],
+            contract=self.state.get("task_graph_contract"),
+            inflight_task_ids=[item["task_id"] for item in self.state["inflight_attempts"]],
+            decision_ids={
+                task["task_id"]: self._decision_for_task(task["task_id"])
+                for task in self.state["backlog"]["items"]
+            },
+        )
 
     def _review_dispatch_contract(self, task):
         if not is_independent_reviewer_task(task):
@@ -3393,10 +3774,8 @@ class TwoPhaseFileScheduler:
         verifications = [
             _review_context_verification(
                 result,
-                primary_command=getattr(
-                    self,
-                    "integration_verification_command",
-                    None,
+                primary_command=self._task_delta_verification_command(
+                    result.get("task_id")
                 ),
             )
             for result in dependency_results
@@ -3887,6 +4266,13 @@ class TwoPhaseFileScheduler:
             return "running"
         return "idle"
 
+    def _task_delta_verification_command(self, task_id):
+        task = self._task_by_id(task_id)
+        command = task.get("task_delta_verification_command")
+        if command is None:
+            return self.integration_verification_command
+        return command
+
     def _prepare_experiment_dispatch(self):
         if self.experiment_controller is None:
             return None
@@ -4071,6 +4457,11 @@ class TwoPhaseFileScheduler:
             return
         if self.state["inflight_attempts"] or self._ready_tasks():
             return
+        graph = self._task_graph()
+        if graph.open_semantic_gap_ids:
+            return
+        if graph.requirements and graph.summary()["goal_status"] == "awaiting_acceptance":
+            return
         milestone_id = self.decomposition_milestone_id
         decomposition_tasks = self._decomposition_tasks_for_milestone(milestone_id)
         if any(not _is_terminal_backlog_status(task) for task in decomposition_tasks):
@@ -4130,9 +4521,14 @@ class TwoPhaseFileScheduler:
         )
 
     def _write_planner_context(self, task_id):
+        planner_state = {
+            **self.state,
+            "task_graph_decision_ids": self._task_graph().decision_ids,
+            "task_graph_decision_required": self.decision_binding is not None,
+        }
         context = build_planner_context(
             _read_json(self.agent_pool_path),
-            self.state,
+            planner_state,
             milestone_id=self.decomposition_milestone_id,
             default_worker_role=self.decomposition_default_worker_role,
             allowed_read_scopes=self.decomposition_allowed_read_scopes,
@@ -4140,6 +4536,8 @@ class TwoPhaseFileScheduler:
             context_artifact_paths=self.decomposition_context_artifact_paths,
             context_artifact_excerpt_chars=self.decomposition_context_excerpt_chars,
         )
+        context["task_graph"]["full_state_path"] = str(self.state_path)
+        context["task_graph"]["initial_backlog_path"] = str(self.backlog_path)
         context_path = self.output_dir / "planner_contexts" / f"{task_id}.json"
         context_path.parent.mkdir(parents=True, exist_ok=True)
         context_path.write_text(json.dumps(context, sort_keys=True), encoding="utf-8")
@@ -4395,13 +4793,14 @@ class TwoPhaseFileScheduler:
             return self._append_events(step_id, telemetry_events)
         return []
 
-    def _emit_run_event_once(self, event_type, payload):
+    def _emit_run_event_once(self, event_type, payload, *, identity=None):
         run_event_ids = self.state.setdefault("run_event_ids", {})
-        if run_event_ids.get(event_type):
+        event_key = f"{event_type}:{identity}" if identity is not None else event_type
+        if run_event_ids.get(event_key):
             return []
-        replayed_event_id = self._existing_run_event_id(event_type)
+        replayed_event_id = self._existing_run_event_id(event_type, event_key=event_key)
         if replayed_event_id:
-            run_event_ids[event_type] = replayed_event_id
+            run_event_ids[event_key] = replayed_event_id
             self._write_state()
             return []
         canonical = self._append_events(
@@ -4411,21 +4810,21 @@ class TwoPhaseFileScheduler:
                     event_type,
                     "agent-scheduler",
                     None,
-                    f"{event_type}:{self.run_id}",
+                    f"{event_key}:{self.run_id}",
                     f"run:{self.run_id}",
                     payload,
                 )
             ],
         )
-        run_event_ids[event_type] = canonical[0]["event_id"]
+        run_event_ids[event_key] = canonical[0]["event_id"]
         self._write_state()
         self._notify_canonical_events("STEP-RUN", canonical)
         return canonical
 
-    def _existing_run_event_id(self, event_type):
+    def _existing_run_event_id(self, event_type, *, event_key=None):
         if not self.events_path.is_file():
             return None
-        expected_key = f"{event_type}:{self.run_id}"
+        expected_key = f"{event_key or event_type}:{self.run_id}"
         for line in self.events_path.read_text(encoding="utf-8").splitlines():
             try:
                 event = json.loads(line)
@@ -4448,6 +4847,10 @@ class TwoPhaseFileScheduler:
             "inactive_inflight_count": summary["inactive_inflight_count"],
             "step_count": len(self.state["steps"]),
         }
+        if self.state.get("final_candidate_verification") is not None:
+            payload["final_candidate_verification"] = deepcopy(
+                self.state["final_candidate_verification"]
+            )
         if run_status != "running":
             operator_report = _operator_report_from_state(self.state)
             if run_status == "completed" and self.decision_binding is not None:
@@ -4528,6 +4931,7 @@ class TwoPhaseFileScheduler:
             state.setdefault("milestones", {})
             state.setdefault("integration_baseline", {})
             state.setdefault("integration_active", False)
+            state.setdefault("final_candidate_verification", None)
             state.setdefault("acceptance_decisions", {})
             state.setdefault("inflight_migrations", {})
             state.setdefault("pending_migration_handoffs", {})
@@ -4542,6 +4946,7 @@ class TwoPhaseFileScheduler:
             "milestones": {},
             "integration_baseline": {},
             "integration_active": False,
+            "final_candidate_verification": None,
             "acceptance_decisions": {},
             "inflight_migrations": {},
             "pending_migration_handoffs": {},
@@ -5929,8 +6334,8 @@ def _controller_verification_recovery(
     }
 
 
-def _integration_blocked_by_evidence(result, patch_path):
-    if not patch_path:
+def _integration_blocked_by_evidence(result, patch_path, *, include_noop=False):
+    if not patch_path and not include_noop:
         return False
     if not result.get("integration_requires_complete_evidence"):
         return False

@@ -1,0 +1,134 @@
+{
+  "schema_version": "requests_graph_planning_evidence.v1",
+  "full_run_root": "/home/liuql/.local/share/agentteam/experiments/requests-task-graph-planning-20260906-v1",
+  "calls": [
+    {
+      "name": "author-1",
+      "kind": "fresh_author",
+      "status": "rejected",
+      "wall_time_seconds": 143.45,
+      "taskpack_validation": {
+        "error_type": "TaskpackValidationError",
+        "error": "verification command is not allowed: pytest; verification command is not allowed: pytest; verification command is not allowed: pytest"
+      },
+      "graph_validation": "passed",
+      "command_count": 5,
+      "evidence": "evidence/author-1"
+    },
+    {
+      "name": "author-2",
+      "kind": "fresh_author",
+      "status": "rejected",
+      "wall_time_seconds": 195.914,
+      "taskpack_validation": {
+        "error_type": "TaskpackValidationError",
+        "error": "TASK-AUTHOR_2-REPO-MAP requirement_ids must be a non-empty list; TASK-AUTHOR_2-REPO-MAP acceptance_criteria must be a non-empty list; TASK-AUTHOR_2-REPO-MAP acceptance_bindings must be a non-empty list"
+      },
+      "graph_validation": "passed",
+      "command_count": 7,
+      "evidence": "evidence/author-2"
+    },
+    {
+      "name": "author-repair-1",
+      "kind": "repair",
+      "status": "rejected",
+      "wall_time_seconds": 391.364,
+      "taskpack_validation": {
+        "error_type": "TaskpackValidationError",
+        "error": "continuation_of requires the same implementation role; review must remain independent"
+      },
+      "graph_validation": {
+        "error_type": "TaskGraphError",
+        "error": "continuation_of requires the same implementation role; review must remain independent"
+      },
+      "command_count": 10,
+      "evidence": "evidence/author-repair-1"
+    },
+    {
+      "name": "planner-probe-1",
+      "kind": "real_planner_synthetic_progress",
+      "status": "planner_probe",
+      "wall_time_seconds": 85.72,
+      "taskpack_validation": null,
+      "graph_validation": null,
+      "command_count": 3,
+      "evidence": "evidence/planner-probe-1"
+    }
+  ],
+  "usage": [
+    {
+      "call": "author-1",
+      "terminal_path": "/home/liuql/.local/share/agentteam/experiments/requests-task-graph-planning-20260906-v1/authority/author-1/experiment_lifecycles/author-1/model_invocations/INV-73985282e3174ddbb9b0ee2bd399df12/terminal.json",
+      "terminal_sha256": "c071071cafb1eccb0b7986d5f684fd86b518765f8e401a83f13f041320e0674e",
+      "stdout_sha256": "647b195de24055db1f67df5764c393edd6c75254cd6275a9f2411910664fa941",
+      "invocation_id": "INV-73985282e3174ddbb9b0ee2bd399df12",
+      "usage_status": "reported",
+      "usage_source": "codex_jsonl",
+      "terminal_status": "completed",
+      "input_tokens": 162633,
+      "cached_input_tokens": 128256,
+      "output_tokens": 5626,
+      "total_tokens": 168259,
+      "reasoning_tokens": 642
+    },
+    {
+      "call": "author-2",
+      "terminal_path": "/home/liuql/.local/share/agentteam/experiments/requests-task-graph-planning-20260906-v1/authority/author-2/experiment_lifecycles/author-2/model_invocations/INV-6474cdbe260f40fd8c464b2baab54e13/terminal.json",
+      "terminal_sha256": "f62e701215e0b8df48c93ac5993746f551fd325faf2a000659950bedde593bd1",
+      "stdout_sha256": "f6294ebe0c95a8072a13bc29af584771cbb1aacdc0b868b7aa7ecd289570f9a3",
+      "invocation_id": "INV-6474cdbe260f40fd8c464b2baab54e13",
+      "usage_status": "reported",
+      "usage_source": "codex_jsonl",
+      "terminal_status": "completed",
+      "input_tokens": 254568,
+      "cached_input_tokens": 203520,
+      "output_tokens": 7990,
+      "total_tokens": 262558,
+      "reasoning_tokens": 1078
+    },
+    {
+      "call": "author-repair-1",
+      "terminal_path": "/home/liuql/.local/share/agentteam/experiments/requests-task-graph-planning-20260906-v1/authority/author-repair-1/experiment_lifecycles/author-repair-1/model_invocations/INV-e6c3237fdf2f4e5c92811bbbb6dcac74/terminal.json",
+      "terminal_sha256": "d9e0201095ea9a50db53d5f226a1ba7740d5befd0d030f7d77e709b12a02f82b",
+      "stdout_sha256": "4636d13acc13cb9984f911ab91fbdae4acb1c6a488b13a71ed26987c9e16225c",
+      "invocation_id": "INV-e6c3237fdf2f4e5c92811bbbb6dcac74",
+      "usage_status": "reported",
+      "usage_source": "codex_jsonl",
+      "terminal_status": "completed",
+      "input_tokens": 621159,
+      "cached_input_tokens": 556032,
+      "output_tokens": 18215,
+      "total_tokens": 639374,
+      "reasoning_tokens": 4613
+    },
+    {
+      "call": "planner-probe-1",
+      "terminal_path": "/home/liuql/.local/share/agentteam/experiments/requests-task-graph-planning-20260906-v1/authority/planner-probe-1/experiment_lifecycles/planner-probe-1/model_invocations/INV-508f6468fbf642ed8f975d06816d95c9/terminal.json",
+      "terminal_sha256": "514efdfae34c1deda7d468b88fa2942fae0a8354a35477225f5e9e5de9cf5b1a",
+      "stdout_sha256": "7f15a4de260c59cd5452f7c239a18f0f6a56dec1f8648713ae81f09a2c14ed3c",
+      "invocation_id": "INV-508f6468fbf642ed8f975d06816d95c9",
+      "usage_status": "reported",
+      "usage_source": "codex_jsonl",
+      "terminal_status": "completed",
+      "input_tokens": 78800,
+      "cached_input_tokens": 58368,
+      "output_tokens": 3295,
+      "total_tokens": 82095,
+      "reasoning_tokens": 1246
+    }
+  ],
+  "total_tokens": 1152286,
+  "input_tokens": 1117160,
+  "cached_input_tokens": 946176,
+  "output_tokens": 35126,
+  "all_usage_reported": true,
+  "token_authority": "provider usage in immutable lifecycle terminals; cached input is included in input",
+  "operator_development_and_review_tokens_included": false,
+  "source_status": "",
+  "source_tree": "ad6b385fee1424258097703f8d4a2a6a587e10a0",
+  "implementation_authorized": false,
+  "target_tests_authorized": false,
+  "execution_boundary_check": "operator command-log review required; a prompt prohibition alone is not proof",
+  "source_merge": false,
+  "release_activation": false
+}

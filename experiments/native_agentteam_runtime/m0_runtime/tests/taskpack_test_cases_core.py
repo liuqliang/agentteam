@@ -801,6 +801,30 @@ class CoreMixin:
             "optimization",
         )
 
+    def test_classify_goal_kind_keeps_semantic_preflight_out_of_optimization(self):
+        self.assertEqual(
+            taskpack_module.classify_goal_kind(
+                "Perform a read-only semantic architecture preflight without benchmark gold."
+            ),
+            "audit",
+        )
+
+    def test_classify_goal_kind_ignores_prohibited_benchmark_gold(self):
+        self.assertEqual(
+            taskpack_module.classify_goal_kind(
+                "Implement the release contract with milestone review; do not inspect later tags or benchmark gold."
+            ),
+            "implementation",
+        )
+
+    def test_classify_goal_kind_treats_explicit_recovery_with_review_as_implementation(self):
+        self.assertEqual(
+            taskpack_module.classify_goal_kind(
+                "Recover the integrated candidate, then run milestone review."
+            ),
+            "implementation",
+        )
+
 
     def test_status_text_separates_overall_and_run_status(self):
         with tempfile.TemporaryDirectory() as tmp:

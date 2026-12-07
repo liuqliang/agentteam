@@ -8,16 +8,25 @@ artifacts around decisions.
 It does not rewrite historical runs or change the research claims established
 by the Phase 2 experiment harness.
 
+The goal/decision/task-graph boundary below was approved by the operator on
+2026-09-06. This is a design clarification, not a claim that D0-D5 implemented
+the complete task-graph lifecycle. It does not change frozen contracts, runtime
+schemas, or historical evidence.
+
 ## Decision Summary
 
-Decision is the durable aggregate root of AgentTeam execution.
+Decision remains a first-class source of choices, authorization, and intent
+lineage. The task graph expresses the current work structure and execution
+progress. Both are organized around the authorized goal; neither replaces the
+other.
 
 Tasks, attempts, runs, Git commits, verification evidence, and reports exist to
-implement or evaluate a decision. A run is an execution container, not the
-top-level authority. Recovery starts from active decisions and their latest Git
-state instead of reconstructing intent from every historical event.
+implement or evaluate authorized choices in pursuit of that goal. A run is an
+execution container, not the top-level authority. Recovery starts from active
+decisions and their linked contracts and Git state instead of reconstructing
+intent from every historical event.
 
-The target graph is:
+The decision provenance view is:
 
 ```text
 Decision
@@ -31,6 +40,89 @@ Decision
 
 This changes the organizational model without making the database primary
 authority and without treating every runtime file as an artifact.
+
+## Goal, Decision, And Task Graph
+
+The provenance view above is not the executable task-dependency DAG. The two
+views answer different questions:
+
+| View | Responsibility | Not its responsibility |
+| --- | --- | --- |
+| Decision | Record a choice, rationale, scope, authorization, and supersession | Duplicate the work plan or act as proof that code is correct |
+| Task graph | Express goals/subtasks, dependencies, acceptance conditions, and current progress | Silently redefine the goal, constraints, or acceptance criteria |
+
+Use the existing three decision kinds, without adding graph-specific kinds:
+
+- `direction` establishes the goal, constraints, and acceptance boundaries.
+- `execution` selects or revises the decomposition and implementation route
+  within those boundaries.
+- `acceptance` determines whether evidence justifies accepting or rejecting
+  an outcome at the applicable task, integration, or milestone boundary.
+
+One decision may authorize multiple tasks. A task may be affected by several
+decisions over its lifetime, but each execution retains exactly one active
+decision binding and inherits its ancestor constraints. Historical references
+do not create competing current authorization.
+
+### Two Task Relationships
+
+Keep goal decomposition separate from execution dependencies:
+
+- Decomposition identifies which subgoals contribute to a parent goal.
+- Dependency identifies which result or condition a task needs to proceed.
+
+An executable dependency revision must be acyclic. This does not require a
+complete plan before work starts, nor does it require alternative or historical
+plans to be combined into one executable DAG. A conditional plan may describe
+work whose prerequisites are not yet satisfied; it must not count those
+prerequisites as completed evidence.
+
+Completed children do not automatically establish parent completion. The
+parent's acceptance conditions still apply, including any integration checks.
+Agents propose the semantic relationships; deterministic graph validation can
+check structure and references, not prove that a decomposition is sufficient
+for the user's goal.
+
+### Execution And Revision Loop
+
+```text
+authorized goal and constraints
+  -> decision selects a route
+  -> task graph expresses the current plan
+  -> agents execute and produce evidence
+       -> route remains valid: update progress and continue
+       -> route needs revision: decision changes the affected plan
+```
+
+Work can reveal missing subtasks, incorrect dependencies, or an unsuitable
+route. Meaningful changes to the adopted plan require a decision under the
+existing authority rules; ordinary task progress inherits the active decision.
+An agent may make delegated execution choices without asking the operator each
+time. A graph edit cannot bypass semantic authority or broaden permissions.
+
+Revise only affected work and reassess dependent results. Retain valid prior
+results and their evidence; mark invalidated conclusions as needing renewed
+verification rather than erasing history or replaying the whole project.
+
+### Record Once, Link The Views
+
+The decision ledger records concise choices and rationale, referencing the
+affected tasks and adopted graph revision rather than copying the graph. The
+approved work structure belongs in linked contract artifacts; live progress
+is a projection of execution facts and acceptance decisions. Git remains
+code-state authority and verification artifacts remain evidence authority.
+These are responsibilities within the existing artifact kinds, not new stores.
+
+Routine dispatch, heartbeat, command completion, and progress updates do not
+need separate decisions or long reports. Decisions link to existing facts
+instead of repeating them. The ledger alone cannot reconstruct a work plan
+from rationale: recovery also needs the linked plan, relevant execution facts,
+and retained code state.
+
+Graph schemas, publication/revision mechanics, and acceptance propagation need
+a separate implementation plan and verification before being reported as
+supported runtime behavior. This clarification does not add a new milestone,
+change benchmark scheduling, or authorize a runtime migration.
 
 ## Decision Boundary
 

@@ -34,6 +34,49 @@ roadmap as part of ordinary code work.
 
 ## Current Baseline
 
+The task-graph execution pilot now has a bounded follow-up for coherent work
+units and declared session continuation. See
+[the implementation and experiment contract](plans/2026-09-06-cohesive-work-units.md).
+It preserves decision authority and independent review; automatic continuation
+is initially limited to compatible accepted predecessors within one run.
+The controlled small-task experiment does not establish long-task planning
+quality or general token savings.
+The planning-only audit used the complete public Requests goal and actual
+Author/Planner calls; see
+[the graph-generation experiment](plans/2026-09-06-requests-task-graph-planning.md).
+It separates structural validity, semantic plan quality, and synthetic
+incremental planning; target implementation remains outside that experiment.
+All four calls are complete; planning acceptance failed. Before another live
+experiment, follow the
+[execution-graph design and acceptance contract](designs/2026-09-07-task-graph-correctness-contract.md):
+distinguish requirement relevance, planned delivery, task completion, and goal
+acceptance; preserve authorization and integration boundaries. The ordered
+work is design audit, minimal contract/runtime alignment, provider-free
+counterexample verification, then a separately bounded planning experiment.
+The approved minimal `task_graph.v2` contract is now implemented: explicit
+requirement delivery is separate from task relevance, revisions are additive
+and recoverable, and acceptance stays bound to the actual code/plan contract.
+Provider-free graph checks passed (126 tests). Full runtime discovery passed
+with 1,466 successful tests and seven conditional skips; see the design
+document's implementation record for reproduction and limitations.
+This is not evidence of improved real-model planning quality or approval for
+arbitrary graph replacement. Historical results and existing releases stay
+unchanged. The new planning-only Requests validation result follows.
+
+That separately bounded [v2 planning experiment](acceptance/requests-task-graph-planning-v2/report.md)
+is now complete, with planning acceptance failed: two fresh Authors and one
+operator-feedback repair produced no valid complete taskpack. Two graphs were
+structurally valid, and all drafts separated mapping relevance from delivery,
+but reviewer role/scope representation and a cross-role continuation failed
+the production contract. The repair also received incompatible operator scope
+feedback; do not attribute all failures to model ability. All three invocations
+reported usage, totaling 1,498,401 tokens; the inter-call stop prevents a fourth
+call. Real incremental Planner and Requests execution remain untested.
+Next: align the reviewer and continuation prompt/schema/validator contract,
+regress the retained failures through full five-file validation, then conduct
+a newly bounded planning retest. Do not hide failures with graph rewriting,
+force extra nodes, or proceed to implementation based only on DAG validity.
+
 The implementation has already proven these layers:
 
 1. File-backed scheduler state, mailbox dispatch, event replay, and SQLite
@@ -1563,6 +1606,23 @@ change benchmark claims. New decision-bound runs use Git code-state, bounded
 decision-linked evidence, and one content-addressed report as terminal
 authority; legacy runs remain readable and may receive deterministic additive
 indexes through `agentteam artifacts migrate-legacy`.
+
+On 2026-09-06, the operator clarified the architecture boundary: decisions are
+the first-class source of choices and authorization, while the task graph
+expresses current work structure and progress. Both serve the authorized goal.
+The decision provenance view is not the task-dependency DAG. See
+[Goal, Decision, And Task Graph](plans/2026-08-06-decision-centric-execution-graph.md#goal-decision-and-task-graph)
+for responsibilities, revision rules, and non-duplication boundaries. This is
+an approved design clarification only; it does not extend D0-D5 completion
+claims, modify frozen contracts, or schedule a new implementation milestone.
+
+The subsequent operator request to integrate and verify the execution graph
+is tracked separately in
+[`Task Graph Execution Pilot`](plans/2026-09-06-task-graph-execution-pilot.md).
+It reuses the native two-phase backlog/planner path for graph-ready dispatch,
+goal coverage, and decision-linked additive planning. Its provider-free tests
+do not extend the historical D0-D5 or benchmark completion claims; live model
+planning quality and long-task cost remain separate experiments.
 
 ### Post-D5 Phase 3 Route
 

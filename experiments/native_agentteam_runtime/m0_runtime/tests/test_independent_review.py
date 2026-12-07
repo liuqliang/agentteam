@@ -28,6 +28,7 @@ from agentteam_runtime.independent_review import (
 )
 from agentteam_runtime.mailbox_worker import FileMailboxWorker
 from agentteam_runtime.taskpack import (
+    TASKPACK_TASK_GRAPH_TASK_FIELDS,
     TaskpackValidationError,
     _validate_independent_review_tasks,
     draft_taskpack_files,
@@ -159,6 +160,16 @@ def _init_repo(path):
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
+
+
+def _legacy_author_fixture(loaded):
+    """Declare the old normalization contract explicitly, without production migration."""
+    loaded["backlog"]["task_graph_schema_version"] = "task_graph.v1"
+    loaded["backlog"].pop("requirement_delivery")
+    loaded["taskpack"].pop("semantic_authority")
+    for task in loaded["backlog"]["items"]:
+        for field in TASKPACK_TASK_GRAPH_TASK_FIELDS:
+            task.pop(field, None)
 
 
 class IndependentReviewTests(unittest.TestCase):
@@ -796,6 +807,7 @@ class IndependentReviewTests(unittest.TestCase):
             )
             taskpack_dir = Path(result["taskpack_dir"])
             loaded = load_taskpack(taskpack_dir)
+            _legacy_author_fixture(loaded)
             loaded["taskpack"]["policy"]["independent_review_mode"] = "task"
             implementation = loaded["backlog"]["items"][0]
             implementation["expected_output_artifacts"] = ["src"]
@@ -845,6 +857,8 @@ class IndependentReviewTests(unittest.TestCase):
             _canonicalize_codex_taskpack_files(taskpack_dir)
 
             canonical = load_taskpack(taskpack_dir)
+            self.assertEqual(canonical["backlog"]["task_graph_schema_version"], "task_graph.v1")
+            self.assertNotIn("requirement_delivery", canonical["backlog"])
             tasks = {
                 item["task_id"]: item for item in canonical["backlog"]["items"]
             }
@@ -926,6 +940,13 @@ class IndependentReviewTests(unittest.TestCase):
                 {
                     "task_id": "TASK-MILESTONE-REVIEW",
                     "milestone_id": implementation["milestone_id"],
+                    "work_unit_id": "milestone-independent-review",
+                    "requirement_ids": ["REQ-001"],
+                    "acceptance_criteria": ["Review the integrated milestone against REQ-001 with independent evidence."],
+                    "acceptance_bindings": [{
+                        "criterion": "Review the integrated milestone against REQ-001 with independent evidence.",
+                        "requirement_ids": ["REQ-001"],
+                    }],
                     "objective": "Review the completed L2 milestone once.",
                     "work_type": "semantic_review",
                     "review_scope": "milestone",
@@ -980,6 +1001,7 @@ class IndependentReviewTests(unittest.TestCase):
             )
             taskpack_dir = Path(result["taskpack_dir"])
             loaded = load_taskpack(taskpack_dir)
+            _legacy_author_fixture(loaded)
             for item in loaded["backlog"]["items"]:
                 item.pop("milestone_id", None)
             implementation = next(
@@ -1006,6 +1028,7 @@ class IndependentReviewTests(unittest.TestCase):
                 }
             )
             for name, value in (
+                ("taskpack.yaml", loaded["taskpack"]),
                 ("agent_pool.json", loaded["agent_pool"]),
                 ("backlog.json", loaded["backlog"]),
             ):
@@ -1017,6 +1040,8 @@ class IndependentReviewTests(unittest.TestCase):
             _canonicalize_codex_taskpack_files(taskpack_dir)
 
             canonical = load_taskpack(taskpack_dir)
+            self.assertEqual(canonical["backlog"]["task_graph_schema_version"], "task_graph.v1")
+            self.assertNotIn("requirement_delivery", canonical["backlog"])
             tasks = {
                 item["task_id"]: item for item in canonical["backlog"]["items"]
             }

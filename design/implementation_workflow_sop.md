@@ -16,9 +16,9 @@ This document owns the execution mechanics of an individual task.
 Do not ask an agent to understand the whole repository.
 
 Build a small, tool-generated navigation layer, use it to select a narrow set
-of real files, then make one bounded change at a time. The repository index is
-not the context package. The index helps choose context; the worker receives
-only the task-local context it needs.
+of real files, then make one bounded semantic slice at a time. The repository
+index is not the context package. The index helps choose context; the worker
+receives only the task-local context it needs.
 
 ```text
 semantic design
@@ -28,7 +28,7 @@ semantic design
   -> repo grounding
   -> localization
   -> task context pack
-  -> bounded task card
+  -> bounded semantic slice / task card
   -> code change
   -> verification
   -> evidence event or trace carrier
@@ -189,6 +189,17 @@ Escalate to `L2` or `L3` when the Risk Classifier Gate says so.
 | `L2` | Cross-module change, internal API change, non-contract schema change, build/test/config change, broad refactor, uncertain scope, skipped required verification, or worker uncertainty. | L1 plus formal risk assessment, task/context/base hashes, patch review or orchestrator review, milestone trace. |
 | `L3` | Semantic contract change, externally visible API/protocol change, registry-owned schema change, security/permission/payment/data migration/concurrency impact, blocking design finding, or runtime probe invalidates approach. | Full implementation-to-design escalation or high-risk integration path: CR/review/trace/versioned evidence as applicable. |
 
+`L2` can be split operationally:
+
+- `l2_lite`: small cross-file or cross-module semantic slice, verification is
+  available and passes, no semantic contract or externally visible behavior is
+  changed, and scope is understood. Use compact evidence plus a formal risk
+  note and optional orchestrator review.
+- `heavy_l2`: verification is missing, skipped, inconclusive, scope is
+  uncertain, internal API/config/build/test impact is material, or patch review
+  requires a heavier audit path. Read the relevant SOP sections and collect the
+  full L2 evidence before integration.
+
 Evidence budget rule: for L0/L1 tasks, manual evidence writing should not
 consume more than 10-20 percent of the task effort. If it does, reduce the
 manual evidence requirement or generate it from `git diff`, command output,
@@ -196,14 +207,25 @@ and result records.
 
 Evidence collection defaults:
 
-- Prefer generated evidence over worker prose: diff stats, command logs,
-  file lists, hashes, and exit codes.
+- Prefer generated evidence over worker prose: Git commits, stable diff
+  snapshots, diff stats, command logs, file lists, hashes, and exit codes.
+- For ordinary main-agent L0/L1 work, Git commits or stable diff snapshots are
+  the primary evidence for changed files and diff summaries. Compact events
+  record the routing metadata Git cannot provide: task id, process mode,
+  verification status, functional impact, known exclusions, skipped checks, and
+  next action.
 - Do not require structure docs for ordinary edits.
 - Do not require design findings unless the worker found a semantic
   contradiction, ambiguity, or impossible acceptance criterion.
 - For L0/L1, one compact worker result plus its `events.jsonl` entry is enough;
   no separate `IMPL-TRACE-*` or milestone trace is required.
 - For L2/L3, increase evidence before integration, not before every read.
+
+Ordinary L0/L1 compact events should not restate the diff in prose. They should
+link to the commit or diff snapshot and keep semantic narration to one short
+functional-impact statement plus any known exclusions. If the patch cannot be
+committed, the event must record a stable workspace snapshot or diff id and the
+orchestrator should treat it as weaker evidence than a commit.
 
 ### Risk Classifier Gate
 
@@ -376,7 +398,7 @@ to prove M0.
 
 | Profile | Required scope |
 |---|---|
-| M0 | Single repository, single writer, current workspace, one implementation pack, minimal repo manifest, file inventory, unknowns, one context pack, one task card, one verification object, one worker dispatch/result, one event-log result. |
+| M0 | Single repository, single writer, current workspace, one implementation pack, minimal repo manifest, file inventory, unknowns, one current task or task-card record, one verification object or verification summary, one compact worker/result event. |
 | M1 | Separate context packs, progress tracking, optional worktree policy, project detector, test surface, one primary language detector. |
 | M2 | Symbol index, dependency edges, module cards, richer language packs, parallel read-only explorers, container/devcontainer policy. |
 | M3 | Strong sandbox, parallel writing through disjoint worktrees, risk reports, LSP-backed deep indexes, cross-milestone scheduling. |
@@ -387,30 +409,34 @@ M0 passes only if:
 
 - no parallel writing is used;
 - the worker reads every file in its write scope before editing;
-- the task card has one bounded objective and one allowed write scope;
+- the task card or compact current-task record has one bounded semantic
+  objective and one allowed write scope;
 - the verification object has either a concrete command with cwd, expected exit
   code, and acceptance coverage reference, or an explicit no-command
   verification reason for documentation-only/no-runtime tasks;
 - the trace or compact worker result records base revision or snapshot id,
-  changed files, command result, and next action;
+  commit or stable diff pointer when available, changed files source, command
+  result, functional impact, known exclusions, and next action;
 - per-file read and edited hashes are required only for L2/L3, parallel
   writing, or when missing hashes would make stale context unsafe;
-- any need to expand scope stops the task and creates a revised task card.
+- any need to expand scope stops the task and creates a revised task card or
+  compact current-task record.
 
 ### M0 Required Artifact Subset
 
-M0 requires only these logical records:
+M0 requires only these logical records. They do not all need to be separate
+files for ordinary main-agent L0/L1 work:
 
 - `implementation/INDEX.json`
 - `implementation_pack.json`
 - `repo_index/repo_manifest.json`
 - `repo_index/file_inventory.jsonl`
 - `repo_index/unknowns.json`
-- one `context_packs/*.json`
-- one `task_cards/*.json`
-- one `verification/*.json`
-- one worker `agent_dispatches/*.json`
-- one worker `agent_results/*.json`
+- one context-pack or compact current-task context record
+- one task-card or compact current-task record
+- one verification object or compact verification summary
+- one worker dispatch/result logical record, which may be the main-agent
+  compact event for ordinary L0/L1 work
 - `workspace_policy.json`
 - one autonomous-loop `events.jsonl` entry containing the compact worker result.
   A separate `implementation/traces/*.json` record is required only when the
@@ -424,6 +450,13 @@ In the compact layout, these logical records may be stored inside:
 - `repo_index.json`
 - `current_task.json`
 - `events.jsonl`
+
+Full `context_packs/*.json`, `task_cards/*.json`,
+`agent_dispatches/*.json`, and `agent_results/*.json` files are required when a
+platform subagent is used, a task writes through an isolated workspace, L2/L3
+evidence requires explicit hashes or review records, or recovery/milestone
+audit needs them. They are not required as proof-of-work artifacts for ordinary
+main-agent L0/L1 slices.
 
 M0 does not require project detector, language pack, test surface,
 `symbol_index.jsonl`, `dependency_edges.jsonl`, `module_cards/`, container
@@ -765,6 +798,24 @@ Workers must stop instead of expanding scope silently.
 Task card scope and context pack scope must match. If they drift, the task card
 is blocked until both are regenerated and re-hashed.
 
+For ordinary main-agent L0/L1 slices, the compact current-task record may serve
+as the task card and context record. The default persistent write set is:
+
+- code, tests, or documentation inside the declared semantic slice;
+- one compact verification record or event with command summary;
+- `current_task.json`;
+- `backlog.json`;
+- at most one `task_started` event and one completion event in `events.jsonl`;
+- a Git commit or stable diff snapshot for the implementation repository when
+  available.
+
+Do not write or refresh expanded context packs, task cards, dispatch/result
+files, roadmap files, milestone files, full logs, generated sample-output
+trees, or separate `IMPL-TRACE-*` files for small tasks unless a concrete
+trigger exists: subagent dispatch, external worktree integration, stale
+workspace recovery, semantic escalation, missing verification, explicit user
+request, or raised risk.
+
 ### Phase I6: Workspace And Sandbox Policy
 
 In a Codex-like environment there are two different controls:
@@ -819,10 +870,24 @@ them.
 
 ### Phase I6.5: Subagent Dispatch
 
-The orchestrator dispatches implementation subagents only after a task card,
-context pack, verification object, and workspace policy exist. M0 uses one
-worker dispatch. M1 and later may add read-only explorer, context-pack builder,
-patch reviewer, or patch integration dispatches.
+The orchestrator dispatches implementation subagents only when they materially
+reduce context pressure, elapsed time, or risk. Ordinary main-agent L0/L1 work
+does not need a platform subagent and does not need full dispatch/result files
+merely to prove the workflow ran.
+
+Before dispatching a subagent, the orchestrator must have a task card or
+compact current-task record, context pack or compact context record,
+verification object or compact verification summary, and workspace policy. M0
+may use the main agent as the single worker and record the logical
+dispatch/result as compact events. M1 and later may add read-only explorer,
+context-pack builder, patch reviewer, or patch integration dispatches when
+their independent scope is clear.
+
+Use subagents for large read-only localization, independent review or
+risk judgment, isolated writing with explicit write scope, parallel work with
+disjoint scopes, or semantic feedback drafting. Do not invoke subagents for
+routine L0/L1 edits, proof-of-work reviews, trace generation, or answers the
+main agent must use immediately before it can continue.
 
 Implementation subagent roles:
 
@@ -836,6 +901,12 @@ Implementation subagent roles:
 | `design_cr_agent` | none or non-authoritative CR draft path only | classified design gap and CR draft |
 
 Minimum dispatch record:
+
+For `compact_l0_l1`, `exploration_only`, and `l2_lite`, the minimum dispatch
+record may be a compact `events.jsonl` dispatch event containing the same
+logical fields. Full dispatch files are required when the subagent writes code,
+uses an external workspace, contributes L2/L3 or semantic evidence, runs in
+parallel with other subagents, or is referenced by a milestone/recovery trace.
 
 ```json
 {
@@ -923,6 +994,14 @@ schema. Every worker result must be captured by the evidence level required for
 the task. For L0/L1, the event log entry containing the compact result is the
 trace. For L2/L3, the milestone or semantic trace must reference the result
 directly.
+
+For ordinary main-agent L0/L1 work, the compact result may be an event payload
+instead of a full `agent_results/*.json` file. It should include `task_id`,
+`process_mode`, commit or diff snapshot, verification status, functional
+impact, known exclusions, assumptions if any, and next action. Changed files
+and diff summary should be derived from Git or the stable diff snapshot rather
+than rewritten by the agent.
+
 `design_findings` are evidence and routing requests. They are not permission for
 the worker to modify semantic artifacts or start design-authority agents.
 
@@ -1026,8 +1105,9 @@ Worker sequence:
 3. Stop if required edits exceed `write_scope`.
 4. Apply the smallest coherent patch.
 5. Run the required verification objects.
-6. Return changed files, risk signals, command output summary, verification
-   result, failures, and assumptions.
+6. Return or record commit/diff pointer, changed-file source, risk signals,
+   command output summary, verification result, failures, functional impact,
+   known exclusions, and assumptions.
 7. Return result to the orchestrator.
 
 A worker `done` message is not proof. Verification evidence is required, but
@@ -1050,8 +1130,10 @@ Integration checks:
 - trace or worker result includes the evidence required by the assigned level:
   L0/L1 may use compact result fields, while L2/L3 require explicit trace
   references;
-- worker dispatch and result records exist and match task card scope, context
-  pack hash, and workspace policy;
+- worker dispatch and result logical records exist and match task scope,
+  context hash when required, and workspace policy; for ordinary main-agent
+  L0/L1 work these records may be compact events rather than separate
+  dispatch/result files;
 - context pack hash and base revision still match for L2/L3, parallel writing,
   or tasks whose context pack declares stale conditions;
 - read/write file hashes are required for L2/L3 and parallel writing; for
@@ -1170,6 +1252,7 @@ Every failure route must declare:
 | Repo index stale or wrong | Regenerate affected index slice; invalidate context packs and task cards derived from it. |
 | Missing base revision or file hash | Fail closed; refresh grounding and regenerate affected context packs before worker launch. |
 | Risk level missing or lower than rule-triggered minimum | Block integration; run the Risk Classifier Gate and collect only the evidence required by the assigned level. |
+| Process mode is missing or actual writes violate the mode | Block integration; classify or reclassify the task, record the upgrade reason if any, discard unjustified heavy artifacts, or route to the heavier evidence path. |
 | Evidence collection exceeds L0/L1 budget | Prefer generated diff/test evidence; downgrade manual note-writing unless risk rules require L2/L3. |
 | Worker requests design escalation with evidence | Run the Implementation-to-Design Escalation Gate; pause affected task cards until the request is routed. |
 | Worker requests design escalation without evidence | Reject or revise the result; do not dispatch a design CR agent. |
@@ -1201,25 +1284,34 @@ An implementation milestone is acceptable only if:
 
 - top-level `INDEX.json` points to the current implementation index;
 - implementation `INDEX.json` records current pack, workspace policy, context
-  packs, task cards, verification objects, agent dispatches, agent results,
-  progress, traces, versions, and hashes;
+  packs or compact context records, task cards or compact current-task records,
+  verification objects or compact verification summaries, agent dispatch/result
+  records or compact equivalents, progress, traces when required, versions, and
+  hashes;
 - every subagent result used by the milestone has a matching dispatch record and
   evidence record at the assigned level;
 - platform-native subagent outputs were converted into validated `agent_result`
   artifacts; raw completion messages were not accepted directly;
 - every integrated task has a formal risk assessment and satisfies the
   corresponding evidence level;
-- task cards and context packs identify exact read/write scopes;
+- every integrated task has a process mode or equivalent compact
+  classification, and any mode upgrade has a recorded reason;
+- task cards, context packs, or compact current-task records identify exact
+  read/write scopes;
 - implementation structure documents are classified as
   `implementation_authority` and do not silently redefine semantic contract
   artifacts;
-- task cards record context pack hashes and base revisions;
+- task cards or compact current-task records record context hashes and base
+  revisions when the assigned evidence level, workspace mode, or stale-context
+  dependency requires them;
 - worker patches stay within declared write scope;
 - every required verification object passed, unless an unrelated failure was
   formally classified with evidence and routed separately;
-- traces or compact worker results record read files, edited files, command
-  summaries, outcomes, and file hashes only when required by the assigned
-  evidence level;
+- traces or compact worker results record commit/diff pointers, changed-file
+  source, command summaries, outcomes, functional impact, known exclusions, and
+  file hashes only when required by the assigned evidence level;
+- ordinary L0/L1 tasks do not leave unjustified `IMPL-TRACE-*`, full
+  dispatch/result, roadmap, milestone, or expanded context/task artifacts;
 - repo index stale conditions were checked when an index slice was used as edit
   rationale or the assigned evidence level requires it; L0/L1 tasks based on
   direct file reads and generated diff status do not need a separate stale-index

@@ -1,0 +1,34 @@
+diff --git a/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_modes.py b/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_modes.py
+index 64e7b0aab55f5d0599c4557ba75c2d3fe4d7019f..c0d396c876645f44b1c1d84ecf57a63df5d3ab84 100644
+--- a/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_modes.py
++++ b/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_modes.py
+@@ -28,6 +28,7 @@ from .experiment_controller import (
+ )
+ from .experiment_results import (
+     build_experiment_result_bundle,
++    finalize_experiment_clean_snapshot_cleanup,
+     load_experiment_result_bundle,
+     measure_experiment_artifacts,
+     seal_experiment_result_bundle,
+@@ -263,12 +264,21 @@ class ExperimentCommonFinalizer:
+             evaluation,
+             sealed,
+         )
++        finalize_experiment_clean_snapshot_cleanup(request.run_dir)
++        sealed = load_experiment_result_bundle(request.run_dir)
+         return {
+             **copy.deepcopy(mode_result),
+             "evaluation": evaluation,
+             "sealed_result": {
+                 "result_dir": sealed["result_dir"],
+                 "bundle_sha256": sealed["bundle_sha256"],
++                "cleanup_status": sealed["cleanup_status"],
++                "cleanup_receipt_sha256": sealed[
++                    "cleanup_receipt_sha256"
++                ],
++                "cleanup_receipt_status": sealed[
++                    "cleanup_receipt"
++                ]["cleanup_status"],
+                 "terminal_status": sealed["bundle"][
+                     "terminal_status"
+                 ],

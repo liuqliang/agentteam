@@ -1,0 +1,14 @@
+diff --git a/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/taskpack_author.py b/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/taskpack_author.py
+index 4ec5e2038d7620222d9c35619d8495a9c2b14c70..6399115123863a07483080f2fa0ea95754cf5151 100644
+--- a/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/taskpack_author.py
++++ b/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/taskpack_author.py
+@@ -942,6 +942,9 @@ def _author_model_invocation_context(
+             else "not_applicable_adapter"
+         ),
+         "provider_usage_scope": supplied.get("provider_usage_scope"),
++        "experiment_sandbox_descriptor": supplied.get(
++            "experiment_sandbox_descriptor"
++        ),
+     }
+ 
+ 

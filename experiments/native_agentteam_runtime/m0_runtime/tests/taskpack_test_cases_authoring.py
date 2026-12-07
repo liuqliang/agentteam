@@ -613,9 +613,19 @@ class AuthoringMixin:
                 bundle["templates"]["verification.json"]["command"],
                 ["python3", "-m", "unittest", "discover"],
             )
+            self.assertEqual(
+                bundle["contract_examples"]["semantic_authority_location"],
+                "taskpack.yaml",
+            )
+            self.assertEqual(
+                bundle["contract_examples"]["phased_verification"]["verification_schema_version"],
+                "taskpack_verification.v2",
+            )
             self.assertIn("Required file template bundle:", prompt)
             self.assertIn(str(template_path), prompt)
             self.assertIn("replace placeholder values", prompt)
+            self.assertIn("semantic_authority belongs in taskpack.yaml", prompt)
+            self.assertIn("semantic_architecture_agent", prompt)
 
 
     def test_codex_taskpack_author_bundle_carries_compact_repo_grounding_context_for_followups(self):
@@ -1443,6 +1453,11 @@ class AuthoringMixin:
                 write_scope=["experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/"],
             )
             taskpack_dir = Path(result["taskpack_dir"])
+            # This test exercises legacy task annotation, not v2 semantic-plan rewriting.
+            backlog = load_taskpack(taskpack_dir)["backlog"]
+            backlog["task_graph_schema_version"] = "task_graph.v1"
+            backlog.pop("requirement_delivery")
+            _write_json(taskpack_dir / "backlog.json", backlog)
 
             _canonicalize_codex_taskpack_files(taskpack_dir)
 
@@ -2439,6 +2454,7 @@ class AuthoringMixin:
                         "taskpack_dir = pathlib.Path(sys.argv[2]).resolve()",
                         "taskpack_id = taskpack_dir.name",
                         "goal = 'Improve fixture behavior.'",
+                        "criterion = 'The fixture behavior is verified with focused evidence.'",
                         "taskpack = {",
                         "    'taskpack_schema_version': 'taskpack.v1',",
                         "    'taskpack_id': taskpack_id,",
@@ -2448,6 +2464,11 @@ class AuthoringMixin:
                         "    'goal': goal,",
                         "    'original_goal': goal,",
                         "    'goal_kind': 'implementation',",
+                        "    'semantic_authority': {",
+                        "        'schema_version': 'taskpack_semantic_authority.v1',",
+                        "        'requirements': [{'requirement_id': 'REQ-001', 'statement': goal, 'source_refs': ['operator-fixture-goal']}],",
+                        "        'semantic_gaps': [],",
+                        "    },",
                         "    'runtime': {'default_backend': 'codex'},",
                         (
                             "    'files': {'agent_pool': 'agent_pool.json', "
@@ -2468,6 +2489,11 @@ class AuthoringMixin:
                         "}",
                         "backlog = {'backlog_id': 'BL-timeout-complete-draft', 'items': [{",
                         "    'task_id': 'TASK-TIMEOUT-COMPLETE-DRAFT-001',",
+                        "    'work_unit_id': 'fixture-behavior',",
+                        "    'milestone_id': 'FIXTURE',",
+                        "    'requirement_ids': ['REQ-001'],",
+                        "    'acceptance_criteria': [criterion],",
+                        "    'acceptance_bindings': [{'criterion': criterion, 'requirement_ids': ['REQ-001']}],",
                         "    'objective': 'Improve fixture behavior.',",
                         "    'goal_alignment': 'Preserves the original goal: Improve fixture behavior.',",
                         "    'work_type': 'code_implementation',",
@@ -2480,6 +2506,8 @@ class AuthoringMixin:
                         "    'required_role': 'implementation_worker',",
                         "    'blockers': [],",
                         "}]}",
+                        "backlog['task_graph_schema_version'] = 'task_graph.v2'",
+                        "backlog['requirement_delivery'] = [{'requirement_id': 'REQ-001', 'task_ids': ['TASK-TIMEOUT-COMPLETE-DRAFT-001'], 'rationale': 'The timeout fixture explicitly assigns its one synthetic behavior task.'}]",
                         (
                             "verification = {'verification_schema_version': "
                             "'taskpack_verification.v1', 'command': ['python3', '-m', "
@@ -2514,6 +2542,9 @@ class AuthoringMixin:
 
             self.assertTrue(result["author_timeout_salvaged"])
             self.assertEqual(validate_taskpack(result["taskpack_dir"])["status"], "accepted")
+            backlog = load_taskpack(result["taskpack_dir"])["backlog"]
+            self.assertEqual(backlog["task_graph_schema_version"], "task_graph.v2")
+            self.assertEqual(backlog["requirement_delivery"][0]["task_ids"], ["TASK-TIMEOUT-COMPLETE-DRAFT-001"])
             result_path = drafts / ".timeout-complete-draft-author" / "author_result.json"
             state_path = drafts / ".timeout-complete-draft-author" / "author_state.json"
             author_result = json.loads(result_path.read_text(encoding="utf-8"))

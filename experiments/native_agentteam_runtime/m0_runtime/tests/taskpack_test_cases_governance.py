@@ -1196,6 +1196,16 @@ class GovernanceMixin:
                 "Create a gated integration fixture.",
                 "gated-integrate-run",
             )
+            initial_events = [
+                json.loads(line)
+                for line in (work_root / "runs" / "gated-integrate-run" / "events.jsonl")
+                .read_text(encoding="utf-8").splitlines()
+            ]
+            self.assertEqual(
+                sum(event["event_type"] == "run_completed" for event in initial_events),
+                0,
+                "the blocked seed run must not publish a completion before gate verification",
+            )
             frozen_taskpack_path = (
                 work_root / "frozen" / "gated-integrate-run" / "taskpack.yaml"
             )
@@ -1831,7 +1841,21 @@ class GovernanceMixin:
                     )
             self.assertEqual(approved["gate_status"], "passed")
             self.assertEqual(approved["run_completion"]["run_status"], "completed")
-            self.assertTrue(approved["run_completion"]["idempotent"])
+            self.assertFalse(approved["run_completion"]["idempotent"])
+            with mock.patch.object(
+                agentteam_module, "_require_operator_approval_context", return_value=None,
+            ), mock.patch.object(sys, "stdin", io.StringIO(confirmation)):
+                repeated = agentteam_module._gate_approve(
+                    repo, profile, run_dir, gate_id="P1-06E", gate_epoch=1,
+                    expected_evidence_sha256=evidence_sha256,
+                    expected_integration_head=final_report_head,
+                )
+            self.assertTrue(repeated["idempotent"])
+            self.assertTrue(repeated["run_completion"]["idempotent"])
+            self.assertEqual(
+                repeated["run_completion"]["event_id"],
+                approved["run_completion"]["event_id"],
+            )
             run_events = [
                 json.loads(line)
                 for line in (run_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()

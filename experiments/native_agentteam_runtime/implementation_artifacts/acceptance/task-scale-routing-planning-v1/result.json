@@ -1,0 +1,86 @@
+{
+  "schema_version": "task_scale_routing_planning_result.v1",
+  "status": "planning_experiment_complete",
+  "execution_performed": false,
+  "target_repositories_modified": false,
+  "plans": [
+    {
+      "instance_id": "psf__requests_v2.4.0_v2.4.1",
+      "file": "requests-plan.json",
+      "sha256": "2134b3b435d983560776d44b7b03cb4d4db614b15e817a6de1a36524675b4007",
+      "historical_proxy": "high/L3 with 15 PR records",
+      "goal_scale": "S2",
+      "requirements": 4,
+      "milestones": 3,
+      "worker_tasks": 3,
+      "milestone_risks": {
+        "L0": 0,
+        "L1": 1,
+        "L2": 2,
+        "L3": 0
+      },
+      "worker_risks": {
+        "L0": 0,
+        "L1": 1,
+        "L2": 2,
+        "L3": 0
+      },
+      "comparison": "The historical proxy overstated architectural risk and likely overstated the workload represented by the public goal."
+    },
+    {
+      "instance_id": "dask__dask_2023.3.2_2023.4.0",
+      "file": "dask-plan.json",
+      "sha256": "c1dc8636f2e8520a41dfc70a9230df508437da60c94a9b6e2a603271b4b600ee",
+      "historical_proxy": "low/L1 with 0 PR records",
+      "goal_scale": "S3",
+      "requirements": 39,
+      "milestones": 10,
+      "worker_tasks": 30,
+      "milestone_risks": {
+        "L0": 0,
+        "L1": 4,
+        "L2": 6,
+        "L3": 0
+      },
+      "worker_risks": {
+        "L0": 1,
+        "L1": 15,
+        "L2": 14,
+        "L3": 0
+      },
+      "comparison": "The historical proxy severely understated release-scale workload and cross-module integration risk."
+    },
+    {
+      "instance_id": "iterative__dvc_2.19.0_2.20.0",
+      "file": "dvc-plan.json",
+      "sha256": "fc446556d38dcb189aa38e8a60372fb56c786832c16527b8a9cf48968154f69d",
+      "historical_proxy": "medium/L2 with 3 PR records",
+      "goal_scale": "S2",
+      "requirements": 7,
+      "milestones": 3,
+      "worker_tasks": 5,
+      "milestone_risks": {
+        "L0": 0,
+        "L1": 1,
+        "L2": 2,
+        "L3": 0
+      },
+      "worker_risks": {
+        "L0": 0,
+        "L1": 3,
+        "L2": 2,
+        "L3": 0
+      },
+      "comparison": "The historical medium/L2 result was broadly aligned with the new plan, although whole-goal scale and semantic risk are now represented separately."
+    }
+  ],
+  "validation": {
+    "json_schema": "passed for 3/3 plans",
+    "semantic_graph": "passed for 3/3 plans",
+    "requirement_coverage": "complete for 3/3 plans",
+    "dependency_cycles": 0,
+    "duplicate_ids": 0,
+    "target_repository_cleanliness": "passed for 3/3 repositories"
+  },
+  "decision": "Retain goal scale, milestone risk, and worker risk as separate classifications. Do not use the historical PR-record proxy for runtime routing. Add deterministic semantic validation and an anti-overfragmentation review before any generated plan can be frozen for execution."
+}

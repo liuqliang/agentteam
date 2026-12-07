@@ -1,0 +1,128 @@
+diff --git a/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_results.py b/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_results.py
+index cf69efb10fdb7f853787306c26b3ec692988e1f8..bbc92ef8eab1b27acf2875b959fcdb948a771f47 100644
+--- a/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_results.py
++++ b/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_results.py
+@@ -41,6 +41,7 @@ from .experiment_workspace import (
+     ATTESTATION_FILE_NAME,
+     ExperimentWorkspaceError,
+     load_clean_snapshot_attestation,
++    validate_clean_snapshot_cleanup_receipt,
+ )
+ 
+ 
+@@ -688,11 +689,72 @@ def validate_experiment_recovery_snapshot(snapshot):
+     )
+ 
+ 
+-def render_experiment_result(bundle, *, bundle_sha256=None):
++def effective_experiment_cleanup_status(bundle, cleanup_receipt=None):
++    """Derive cleanup state only from a valid receipt, never the sealed hint."""
++
++    validate_experiment_result_bundle(bundle)
++    if cleanup_receipt is None:
++        return "incomplete"
++    if (
++        isinstance(cleanup_receipt, dict)
++        and isinstance(cleanup_receipt.get("receipt"), dict)
++    ):
++        cleanup_receipt = cleanup_receipt["receipt"]
++    try:
++        validate_clean_snapshot_cleanup_receipt(cleanup_receipt)
++    except ExperimentWorkspaceError as exc:
++        raise ExperimentResultIntegrityError(
++            "clean snapshot cleanup receipt is invalid"
++        ) from exc
++    expected = {
++        "experiment_run_id": bundle["experiment_run_id"],
++        "protocol_sha256": bundle["protocol_sha256"],
++        "run_manifest_sha256": bundle["run_manifest_sha256"],
++    }
++    if any(
++        cleanup_receipt.get(field) != value
++        for field, value in expected.items()
++    ):
++        raise ExperimentResultIntegrityError(
++            "clean snapshot cleanup receipt differs from sealed result"
++        )
++    if (
++        cleanup_receipt["sealed_result_bundle_sha256"]
++        != canonical_json_sha256(bundle)
++    ):
++        raise ExperimentResultIntegrityError(
++            "clean snapshot cleanup receipt bundle digest differs from result"
++        )
++    if (
++        cleanup_receipt["sealed_result_sha256_before_cleanup"]
++        != cleanup_receipt["sealed_result_sha256_after_cleanup"]
++        or not cleanup_receipt["result_preserved"]
++    ):
++        raise ExperimentResultIntegrityError(
++            "clean snapshot cleanup receipt does not preserve the result"
++        )
++    if cleanup_receipt["cleanup_status"] in {
++        "removed",
++        "already_absent",
++    }:
++        return "completed"
++    return "failed"
++
++
++def render_experiment_result(
++    bundle,
++    *,
++    bundle_sha256=None,
++    cleanup_receipt=None,
++):
+     validate_experiment_result_bundle(bundle)
+     acceptance = bundle["acceptance_result"]["status"]
+     usage = bundle["usage_totals"]
+     coverage = bundle["usage_coverage"]
++    cleanup = effective_experiment_cleanup_status(
++        bundle,
++        cleanup_receipt,
++    )
+     interventions = bundle["operator_action_counts"].get(
+         "corrective_intervention",
+         0,
+@@ -711,6 +773,7 @@ def render_experiment_result(bundle, *, bundle_sha256=None):
+             ),
+             f"interventions: {interventions}",
+             f"changed_files: {len(bundle['changed_files'])}",
++            f"cleanup: {cleanup}",
+             f"bundle_sha256: {bundle_sha256 or 'unsealed'}",
+         )
+     )
+@@ -726,11 +789,19 @@ def render_experiment_comparison(results):
+             else None
+         )
+         validate_experiment_result_bundle(bundle)
+-        normalized.append((bundle, digest))
++        cleanup_receipt = (
++            result.get("cleanup_receipt")
++            if isinstance(result, dict)
++            else None
++        )
++        normalized.append((bundle, digest, cleanup_receipt))
+     lines = [
+-        "mode | status | acceptance | tokens | coverage | interventions | digest"
++        (
++            "mode | status | acceptance | tokens | coverage | "
++            "interventions | cleanup | digest"
++        )
+     ]
+-    for bundle, digest in sorted(
++    for bundle, digest, cleanup_receipt in sorted(
+         normalized,
+         key=lambda item: (
+             item[0]["mode"],
+@@ -755,6 +826,10 @@ def render_experiment_comparison(results):
+                             0,
+                         )
+                     ),
++                    effective_experiment_cleanup_status(
++                        bundle,
++                        cleanup_receipt,
++                    ),
+                     digest or "unsealed",
+                 )
+             )

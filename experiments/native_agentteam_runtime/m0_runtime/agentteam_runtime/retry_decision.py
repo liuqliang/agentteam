@@ -258,6 +258,13 @@ def _classify_retry(
 
 
 def _classify_runtime_error(*, output, error_code, result_status):
+    if error_code in _MODEL_OUTPUT_ERRORS:
+        return (
+            "escalate_model",
+            "model_output_failed_runtime_contract",
+            True,
+            True,
+        )
     text = " ".join(
         str(value)
         for value in (
@@ -288,13 +295,6 @@ def _classify_runtime_error(*, output, error_code, result_status):
             "runtime_environment_failure_detected",
             False,
             False,
-        )
-    if error_code in _MODEL_OUTPUT_ERRORS:
-        return (
-            "escalate_model",
-            "model_output_failed_runtime_contract",
-            True,
-            True,
         )
     if output.get("adapter") == "codex" and output.get("exit_code") is not None:
         return (

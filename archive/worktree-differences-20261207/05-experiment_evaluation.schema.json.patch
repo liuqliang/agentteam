@@ -1,0 +1,215 @@
+diff --git a/experiments/native_agentteam_runtime/schemas/experiment_evaluation.schema.json b/experiments/native_agentteam_runtime/schemas/experiment_evaluation.schema.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..bf6c6c404d0422128b656ca123d637990a510906
+--- /dev/null
++++ b/experiments/native_agentteam_runtime/schemas/experiment_evaluation.schema.json
+@@ -0,0 +1,209 @@
++{
++  "$schema": "https://json-schema.org/draft/2020-12/schema",
++  "$id": "https://agentteam.local/schemas/experiment_evaluation.schema.json",
++  "title": "Experiment trusted evaluation evidence",
++  "type": "object",
++  "additionalProperties": false,
++  "required": [
++    "schema_version",
++    "evaluation_status",
++    "evidence_status",
++    "started_at",
++    "finished_at",
++    "evaluator_started",
++    "promotion_eligible",
++    "argv",
++    "cwd",
++    "timeout_seconds",
++    "evaluator_sha256",
++    "terminal_invocations",
++    "pre_run_leak_scan",
++    "post_run_leak_scan",
++    "returncode",
++    "timed_out",
++    "stdout",
++    "stderr",
++    "stdout_sha256",
++    "stderr_sha256",
++    "stdout_truncated",
++    "stderr_truncated",
++    "max_output_bytes",
++    "failure_reason"
++  ],
++  "properties": {
++    "schema_version": {
++      "const": "experiment_evaluation.v1"
++    },
++    "evaluation_status": {
++      "enum": ["passed", "failed", "blocked"]
++    },
++    "evidence_status": {
++      "const": "complete"
++    },
++    "started_at": {
++      "type": "string",
++      "format": "date-time"
++    },
++    "finished_at": {
++      "type": "string",
++      "format": "date-time"
++    },
++    "evaluator_started": {
++      "type": "boolean"
++    },
++    "promotion_eligible": {
++      "type": "boolean"
++    },
++    "argv": {
++      "type": "array",
++      "maxItems": 128,
++      "items": {
++        "type": "string",
++        "minLength": 1
++      }
++    },
++    "cwd": {
++      "type": "string",
++      "minLength": 1
++    },
++    "timeout_seconds": {
++      "type": "number",
++      "minimum": 1,
++      "maximum": 3600
++    },
++    "evaluator_sha256": {
++      "type": "string",
++      "pattern": "^[0-9a-f]{64}$"
++    },
++    "terminal_invocations": {
++      "type": "array",
++      "items": {
++        "type": "object",
++        "additionalProperties": false,
++        "required": [
++          "invocation_id",
++          "terminal_status",
++          "terminal_sha256"
++        ],
++        "properties": {
++          "invocation_id": {
++            "type": "string",
++            "minLength": 1
++          },
++          "terminal_status": {
++            "type": "string",
++            "minLength": 1
++          },
++          "terminal_sha256": {
++            "type": "string",
++            "pattern": "^[0-9a-f]{64}$"
++          }
++        }
++      }
++    },
++    "pre_run_leak_scan": {
++      "$ref": "#/$defs/leakScan"
++    },
++    "post_run_leak_scan": {
++      "$ref": "#/$defs/leakScan"
++    },
++    "returncode": {
++      "type": ["integer", "null"]
++    },
++    "timed_out": {
++      "type": "boolean"
++    },
++    "stdout": {
++      "type": "string"
++    },
++    "stderr": {
++      "type": "string"
++    },
++    "stdout_sha256": {
++      "type": "string",
++      "pattern": "^[0-9a-f]{64}$"
++    },
++    "stderr_sha256": {
++      "type": "string",
++      "pattern": "^[0-9a-f]{64}$"
++    },
++    "stdout_truncated": {
++      "type": "boolean"
++    },
++    "stderr_truncated": {
++      "type": "boolean"
++    },
++    "max_output_bytes": {
++      "type": "integer",
++      "minimum": 1,
++      "maximum": 16777216
++    },
++    "failure_reason": {
++      "type": ["string", "null"]
++    }
++  },
++  "$defs": {
++    "leakScan": {
++      "type": ["object", "null"],
++      "additionalProperties": false,
++      "required": [
++        "scan_status",
++        "canary_sha256",
++        "scanned_files",
++        "scanned_bytes",
++        "group_file_counts",
++        "findings"
++      ],
++      "properties": {
++        "scan_status": {
++          "enum": ["clean", "leak_detected"]
++        },
++        "canary_sha256": {
++          "type": "string",
++          "pattern": "^[0-9a-f]{64}$"
++        },
++        "scanned_files": {
++          "type": "integer",
++          "minimum": 0
++        },
++        "scanned_bytes": {
++          "type": "integer",
++          "minimum": 0
++        },
++        "group_file_counts": {
++          "type": "object",
++          "additionalProperties": false,
++          "required": ["prompt", "context", "taskpack", "artifacts"],
++          "properties": {
++            "prompt": {"type": "integer", "minimum": 0},
++            "context": {"type": "integer", "minimum": 0},
++            "taskpack": {"type": "integer", "minimum": 0},
++            "artifacts": {"type": "integer", "minimum": 0}
++          }
++        },
++        "findings": {
++          "type": "array",
++          "items": {
++            "type": "object",
++            "additionalProperties": false,
++            "required": ["group", "path_sha256", "match"],
++            "properties": {
++              "group": {"type": "string", "minLength": 1},
++              "path_sha256": {
++                "type": "string",
++                "pattern": "^[0-9a-f]{64}$"
++              },
++              "match": {
++                "enum": [
++                  "canary_content",
++                  "canary_sha256",
++                  "canary_path"
++                ]
++              }
++            }
++          }
++        }
++      }
++    }
++  }
++}

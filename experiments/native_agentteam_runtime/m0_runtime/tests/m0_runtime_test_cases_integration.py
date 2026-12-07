@@ -5,6 +5,228 @@ except ImportError:
 
 
 class IntegrationMixin:
+    def test_three_task_candidate_uses_delta_checks_then_one_final_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            output_dir = root / "run"
+            agent_pool_path = root / "agent_pool.json"
+            _init_git_repo(repo)
+            tasks = [
+                _backlog_task("TASK-001", write_scope=["generated/"]),
+                _backlog_task(
+                    "TASK-002",
+                    write_scope=["generated/"],
+                    depends_on=["TASK-001"],
+                ),
+                _backlog_task(
+                    "TASK-003",
+                    write_scope=["generated/"],
+                    depends_on=["TASK-002"],
+                ),
+            ]
+            for index, task in enumerate(tasks, start=1):
+                task["task_delta_verification_command"] = [
+                    sys.executable,
+                    "-c",
+                    (
+                        "import pathlib; "
+                        f"assert pathlib.Path('generated/task-{index}.json').is_file()"
+                    ),
+                ]
+            backlog_path = _write_backlog(
+                root,
+                write_scope=["generated/"],
+                tasks=tasks,
+            )
+            _write_agent_pool_with_agent_ids(agent_pool_path, ["agent-repo-map"])
+            scheduler = TwoPhaseFileScheduler(
+                agent_pool_path,
+                backlog_path,
+                output_dir,
+                clock=FixedClock(),
+                project_root=repo,
+                max_inflight=1,
+                integrate_accepted_patch=True,
+                integration_verification_command=[
+                    sys.executable,
+                    "-c",
+                    "raise SystemExit(99)",
+                ],
+                final_candidate_verification_command=[
+                    sys.executable,
+                    "-c",
+                    (
+                        "import pathlib; "
+                        "assert len(list(pathlib.Path('generated').glob('task-*.json'))) == 3"
+                    ),
+                ],
+                commit_verified_integration=True,
+            )
+            for index in range(1, 4):
+                scheduler.dispatch_ready()
+                inflight = scheduler.state["inflight_attempts"][0]
+                relative_path = f"generated/task-{index}.json"
+                target = Path(inflight["worktree_path"]) / relative_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("{}\n", encoding="utf-8")
+                _append_runtime_result(
+                    inflight["outbox_path"],
+                    inflight["message_id"],
+                    inflight["task_id"],
+                    inflight["attempt_id"],
+                    inflight["lease_id"],
+                    "completed",
+                    [relative_path],
+                )
+                scheduler.collect_ready_results()
+
+            completion = scheduler.complete_verified_backlog(7)
+
+            self.assertEqual(completion["scheduler_status"], "idle")
+            events = _read_jsonl_for_test(output_dir / "events.jsonl")
+            self.assertEqual(
+                sum(event["event_type"] == "integration_verified" for event in events),
+                3,
+            )
+            self.assertEqual(
+                sum(event["event_type"] == "final_candidate_verified" for event in events),
+                1,
+            )
+
+    def test_two_phase_final_candidate_verification_runs_once_after_backlog(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            output_dir = root / "run"
+            agent_pool_path = root / "agent_pool.json"
+            _init_git_repo(repo)
+            backlog_path = _write_backlog(
+                root,
+                write_scope=["generated/"],
+                tasks=[_backlog_task("TASK-001", write_scope=["generated/"])],
+            )
+            _write_agent_pool_with_agent_ids(agent_pool_path, ["agent-repo-map"])
+            scheduler = TwoPhaseFileScheduler(
+                agent_pool_path,
+                backlog_path,
+                output_dir,
+                clock=FixedClock(),
+                project_root=repo,
+                integrate_accepted_patch=True,
+                integration_verification_command=[sys.executable, "-c", "pass"],
+                final_candidate_verification_command=[
+                    sys.executable,
+                    "-c",
+                    (
+                        "import pathlib; "
+                        "assert pathlib.Path('generated/final.json').is_file()"
+                    ),
+                ],
+                commit_verified_integration=True,
+            )
+            scheduler.dispatch_ready()
+            inflight = scheduler.state["inflight_attempts"][0]
+            target = Path(inflight["worktree_path"]) / "generated" / "final.json"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("{}\n", encoding="utf-8")
+            _append_runtime_result(
+                inflight["outbox_path"],
+                inflight["message_id"],
+                inflight["task_id"],
+                inflight["attempt_id"],
+                inflight["lease_id"],
+                "completed",
+                ["generated/final.json"],
+            )
+            scheduler.collect_ready_results()
+
+            first = scheduler.complete_verified_backlog(2)
+            second = scheduler.complete_verified_backlog(3)
+
+            self.assertEqual(first["scheduler_status"], "idle")
+            self.assertEqual(
+                scheduler.state["final_candidate_verification"][
+                    "final_candidate_verification_status"
+                ],
+                "passed",
+            )
+            events = _read_jsonl_for_test(output_dir / "events.jsonl")
+            self.assertEqual(
+                sum(
+                    event["event_type"] == "final_candidate_verified"
+                    for event in events
+                ),
+                1,
+            )
+            run_completed = next(
+                event for event in events if event["event_type"] == "run_completed"
+            )
+            self.assertEqual(
+                run_completed["payload"]["final_candidate_verification"][
+                    "final_candidate_verification_status"
+                ],
+                "passed",
+            )
+            self.assertEqual(second["scheduler_status"], "idle")
+
+    def test_final_candidate_failure_does_not_retry_completed_worker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            output_dir = root / "run"
+            agent_pool_path = root / "agent_pool.json"
+            _init_git_repo(repo)
+            backlog_path = _write_backlog(
+                root,
+                write_scope=["generated/"],
+                tasks=[_backlog_task("TASK-001", write_scope=["generated/"])],
+            )
+            _write_agent_pool_with_agent_ids(agent_pool_path, ["agent-repo-map"])
+            scheduler = TwoPhaseFileScheduler(
+                agent_pool_path,
+                backlog_path,
+                output_dir,
+                clock=FixedClock(),
+                project_root=repo,
+                integrate_accepted_patch=True,
+                integration_verification_command=[sys.executable, "-c", "pass"],
+                final_candidate_verification_command=[
+                    sys.executable,
+                    "-c",
+                    "raise SystemExit(9)",
+                ],
+                commit_verified_integration=True,
+            )
+            scheduler.dispatch_ready()
+            inflight = scheduler.state["inflight_attempts"][0]
+            target = Path(inflight["worktree_path"]) / "generated" / "final.json"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("{}\n", encoding="utf-8")
+            _append_runtime_result(
+                inflight["outbox_path"],
+                inflight["message_id"],
+                inflight["task_id"],
+                inflight["attempt_id"],
+                inflight["lease_id"],
+                "completed",
+                ["generated/final.json"],
+            )
+            scheduler.collect_ready_results()
+
+            completion = scheduler.complete_verified_backlog(2)
+
+            self.assertEqual(
+                completion["scheduler_status"],
+                "final_verification_failed",
+            )
+            self.assertEqual(
+                scheduler.state["backlog"]["items"][0]["backlog_status"],
+                "done",
+            )
+            self.assertEqual(len(scheduler.state["steps"]), 1)
+            self.assertEqual(scheduler.state["inflight_attempts"], [])
+
     def test_repo_map_rebuilds_cache_for_dirty_or_unversioned_worktree(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

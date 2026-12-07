@@ -10,6 +10,9 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from .work_units import WORK_UNIT_FIELDS, validate_work_units
+from .task_graph import TaskGraph, TaskGraphError, task_graph_contract
+
 from .decision_runtime import (
     DecisionRuntimeError,
     validate_taskpack_decision_contract,
@@ -29,6 +32,13 @@ from .release_manager import AgentTeamReleaseError, _rename_noreplace
 TASKPACK_SCHEMA_VERSION = "taskpack.v1"
 TASKPACK_SEMANTIC_CONTRACT_VERSION = "task_semantics.v1"
 TASKPACK_VERIFICATION_PROFILE_SCHEMA_VERSION = "agentteam_verification_profile.v1"
+TASKPACK_VERIFICATION_SCHEMA_VERSION = "taskpack_verification.v1"
+TASKPACK_PHASED_VERIFICATION_SCHEMA_VERSION = "taskpack_verification.v2"
+TASKPACK_SEMANTIC_AUTHORITY_SCHEMA_VERSION = "taskpack_semantic_authority.v1"
+TASKPACK_TASK_GRAPH_SCHEMA_VERSION = "task_graph.v2"
+TASKPACK_TASK_GRAPH_TASK_FIELDS = (
+    "requirement_ids", "acceptance_criteria", "acceptance_bindings", *WORK_UNIT_FIELDS,
+)
 DEFAULT_WORKER_ROLE = "implementation_worker"
 REPO_MAP_ROLE = "repo_map_agent"
 REPO_MAP_HANDOFF_PATH = ".agentteam/generated/repo_map_handoff.json"
@@ -329,6 +339,7 @@ def draft_taskpack_files(
         "goal": goal,
         "original_goal": goal,
         "goal_kind": goal_kind,
+        "semantic_authority": _default_semantic_authority(goal),
         "runtime": {
             "default_backend": "codex",
             "codex": runtime_codex,
@@ -360,6 +371,8 @@ def draft_taskpack_files(
     }
     backlog = {
         "backlog_id": f"BL-{taskpack_id}",
+        "task_graph_schema_version": TASKPACK_TASK_GRAPH_SCHEMA_VERSION,
+        "requirement_delivery": [],
         "items": _default_backlog_items(
             goal=goal,
             goal_kind=goal_kind,
@@ -372,7 +385,7 @@ def draft_taskpack_files(
         ),
     }
     verification = {
-        "verification_schema_version": "taskpack_verification.v1",
+        "verification_schema_version": TASKPACK_VERIFICATION_SCHEMA_VERSION,
         "command": verification_command,
         "verification_profile": verification_profile,
         "success_criteria": [
@@ -415,6 +428,7 @@ def reuse_repo_map_handoff_in_taskpack(taskpack_dir, handoff_path=REPO_MAP_HANDO
         if isinstance(item, dict) and _is_repo_map_backlog_item(item)
     }
     repo_map_task_ids.discard(None)
+    _require_preserved_delivery_tasks(backlog, repo_map_task_ids)
     retained_items = [
         item
         for item in items
@@ -511,6 +525,7 @@ def normalize_taskpack_for_direct_risk(
         for item in [*repo_map_items, *review_items]
         if _is_non_empty_string(item.get("task_id"))
     }
+    _require_preserved_delivery_tasks(backlog, removed_task_ids)
     handoff_paths = {REPO_MAP_HANDOFF_PATH}
     for item in repo_map_items:
         for path in item.get("expected_output_artifacts", []):
@@ -569,6 +584,16 @@ def normalize_taskpack_for_direct_risk(
         "removed_repo_map_task_count": len(repo_map_items),
         "removed_review_task_count": len(review_items),
     }
+
+
+def _require_preserved_delivery_tasks(backlog, changed_task_ids):
+    if backlog.get("task_graph_schema_version") != TASKPACK_TASK_GRAPH_SCHEMA_VERSION:
+        return
+    for delivery in backlog.get("requirement_delivery", []):
+        if changed_task_ids.intersection(delivery["task_ids"]):
+            raise TaskpackValidationError(
+                "cannot remove or replace requirement_delivery tasks during routing normalization"
+            )
 
 
 def _is_review_backlog_item(item):
@@ -660,6 +685,11 @@ def satisfy_repo_map_with_controller_handoff(
         for item in repo_map_items
         if _is_non_empty_string(item.get("task_id"))
     }
+    _require_preserved_delivery_tasks(backlog, repo_map_task_ids)
+    if backlog.get("task_graph_schema_version") == TASKPACK_TASK_GRAPH_SCHEMA_VERSION and not repo_map_items:
+        raise TaskpackValidationError(
+            "task_graph.v2 controller grounding requires an explicitly authored mapping task and acceptance binding"
+        )
     if repo_map_items:
         repo_map_item = repo_map_items[0]
     else:
@@ -977,6 +1007,7 @@ def materialize_semantic_taskpack(
     if not isinstance(items, list) or not items:
         raise TaskpackValidationError("skeleton backlog must contain at least one task")
     item = dict(items[0])
+    source_task_id = item["task_id"]
     item["task_id"] = f"TASK-{taskpack_id.upper().replace('-', '_')}-001"
     item["objective"] = semantic_task["objective"]
     item["goal_alignment"] = semantic_task["goal_alignment"]
@@ -988,6 +1019,9 @@ def materialize_semantic_taskpack(
     item["backlog_status"] = semantic_task["backlog_status"]
     item["risk_target"] = semantic_task["risk_target"]
     item["depends_on"] = semantic_task["depends_on"]
+    for field in TASKPACK_TASK_GRAPH_TASK_FIELDS:
+        if field in semantic_task:
+            item[field] = copy.deepcopy(semantic_task[field])
     item["blockers"] = []
     item["semantic_authoring_required"] = False
     item["semantic_materialization"] = {
@@ -1001,6 +1035,12 @@ def materialize_semantic_taskpack(
             item.pop(key)
     backlog["backlog_id"] = f"BL-{taskpack_id}"
     backlog["items"] = [item]
+    if backlog.get("task_graph_schema_version") == TASKPACK_TASK_GRAPH_SCHEMA_VERSION:
+        for delivery in backlog["requirement_delivery"]:
+            delivery["task_ids"] = [
+                item["task_id"] if task_id == source_task_id else task_id
+                for task_id in delivery["task_ids"]
+            ]
 
     verification["command"] = semantic_task["verification_command"]
 
@@ -1380,6 +1420,22 @@ def _validate_taskpack_blueprint(
             )
     _validate_blueprint_write_scope_cardinality(blueprint, tasks, task_id_set, errors)
     _validate_dependency_graph(dependency_graph, task_id_set, errors)
+    if blueprint.get("task_graph_schema_version") == TASKPACK_TASK_GRAPH_SCHEMA_VERSION:
+        _validate_semantic_authority_contract(
+            blueprint.get("semantic_authority"), tasks, errors, required=False,
+        )
+    _validate_taskpack_task_graph(
+        {
+            "items": tasks,
+            **{
+                field: blueprint[field]
+                for field in ("task_graph_schema_version", "requirement_delivery")
+                if field in blueprint
+            },
+        },
+        {**blueprint["taskpack"], "semantic_authority": blueprint.get("semantic_authority")},
+        errors,
+    )
 
     decision_contract = blueprint.get("decision_contract")
     if decision_contract is not None:
@@ -2185,19 +2241,32 @@ def _generate_taskpack_blueprint(
         "backlog_id": f"BL-{taskpack_id}",
         "items": items,
     }
-    verification = {
-        "verification_schema_version": "taskpack_verification.v1",
-        "command": list(blueprint["verification"]["command"]),
-        "success_criteria": list(
-            blueprint["verification"].get(
+    for field in ("task_graph_schema_version", "requirement_delivery"):
+        if field in blueprint:
+            backlog[field] = copy.deepcopy(blueprint[field])
+    verification = copy.deepcopy(blueprint["verification"])
+    if "task_delta" in verification or "final_candidate" in verification:
+        verification["verification_schema_version"] = (
+            TASKPACK_PHASED_VERIFICATION_SCHEMA_VERSION
+        )
+    else:
+        verification["verification_schema_version"] = (
+            TASKPACK_VERIFICATION_SCHEMA_VERSION
+        )
+        verification["command"] = list(verification["command"])
+        verification["success_criteria"] = list(
+            verification.get(
                 "success_criteria",
                 [
                     "verification command exits with code 0",
                     "runtime validation accepts changed files inside declared write_scope",
                 ],
             )
-        ),
-    }
+        )
+    if "semantic_authority" in blueprint:
+        taskpack["semantic_authority"] = copy.deepcopy(
+            blueprint["semantic_authority"]
+        )
 
     _write_json(taskpack_dir / "taskpack.yaml", taskpack)
     _write_json(taskpack_dir / "agent_pool.json", agent_pool)
@@ -2564,6 +2633,11 @@ def validate_taskpack(taskpack_dir):
         if isinstance(backlog, dict)
         else None
     )
+    if isinstance(declared_items, list):
+        try:
+            validate_work_units(declared_items)
+        except ValueError as exc:
+            errors.append(str(exc))
     decision_contract = taskpack.get("decision_contract")
     if decision_contract is not None:
         try:
@@ -2784,6 +2858,15 @@ def validate_taskpack(taskpack_dir):
             errors.append(f"{task_id_label} read_scope must be a non-empty list")
         elif not all(isinstance(scope, str) for scope in read_scope):
             errors.append(f"{task_id_label} read_scope entries must be strings")
+        task_delta_command = item.get("task_delta_verification_command")
+        if task_delta_command is not None:
+            _validate_verification_phase_command(
+                task_delta_command,
+                f"{task_id_label} task_delta_verification_command",
+                taskpack.get("project_root"),
+                errors,
+                controller_only=controller_only,
+            )
         if not _is_non_empty_string(item.get("backlog_status")):
             errors.append(f"{task_id_label} backlog_status must be a non-empty string")
         blockers = item.get("blockers")
@@ -2878,6 +2961,17 @@ def validate_taskpack(taskpack_dir):
             )
 
     _validate_dependency_graph(dependency_graph, seen_task_ids, errors)
+    _validate_semantic_authority_contract(
+        taskpack.get("semantic_authority"),
+        items,
+        errors,
+        required=(
+            isinstance(verification, dict)
+            and verification.get("verification_schema_version")
+            == TASKPACK_PHASED_VERIFICATION_SCHEMA_VERSION
+        ),
+    )
+    _validate_taskpack_task_graph(backlog, taskpack, errors)
     review_mode = _taskpack_independent_review_mode(taskpack, errors)
     _validate_independent_review_tasks(items, errors, review_mode=review_mode)
     if semantic_contract_enabled and goal_kind == "optimization" and not has_optimization_code_item:
@@ -2908,18 +3002,90 @@ def validate_taskpack(taskpack_dir):
             "unless the operator asked for documentation"
         )
 
+    _validate_taskpack_verification_contract(
+        verification,
+        taskpack.get("project_root"),
+        errors,
+        controller_only=controller_only,
+    )
+
+    if errors:
+        raise TaskpackValidationError("; ".join(errors))
+    return {"status": "accepted", "taskpack_id": taskpack_id, "errors": []}
+
+
+def _validate_taskpack_verification_contract(
+    verification,
+    project_root,
+    errors,
+    *,
+    controller_only=False,
+):
     if not isinstance(verification, dict):
         errors.append("verification must be an object")
-        command = None
-    else:
-        command = verification.get("command")
-    if not isinstance(command, list) or not command or not all(isinstance(part, str) for part in command):
-        errors.append("verification.command must be a non-empty string array")
-    elif not (
-        _verification_command_allowed(
-            command[0],
-            taskpack.get("project_root"),
+        return
+    schema_version = verification.get(
+        "verification_schema_version",
+        TASKPACK_VERIFICATION_SCHEMA_VERSION,
+    )
+    if schema_version == TASKPACK_PHASED_VERIFICATION_SCHEMA_VERSION:
+        if "command" in verification:
+            errors.append(
+                "verification.command is not allowed with taskpack_verification.v2"
+            )
+        for phase in ("task_delta", "final_candidate"):
+            phase_contract = verification.get(phase)
+            if not isinstance(phase_contract, dict):
+                errors.append(f"verification.{phase} must be an object")
+                continue
+            _validate_verification_phase_command(
+                phase_contract.get("command"),
+                f"verification.{phase}.command",
+                project_root,
+                errors,
+                controller_only=controller_only,
+            )
+            criteria = phase_contract.get("success_criteria")
+            if criteria is not None and (
+                not isinstance(criteria, list)
+                or not criteria
+                or not all(_is_non_empty_string(item) for item in criteria)
+            ):
+                errors.append(
+                    f"verification.{phase}.success_criteria must be a non-empty string array"
+                )
+        return
+    if schema_version != TASKPACK_VERIFICATION_SCHEMA_VERSION:
+        errors.append(
+            "verification_schema_version must be taskpack_verification.v1 or taskpack_verification.v2"
         )
+        return
+    _validate_verification_phase_command(
+        verification.get("command"),
+        "verification.command",
+        project_root,
+        errors,
+        controller_only=controller_only,
+    )
+
+
+def _validate_verification_phase_command(
+    command,
+    field_name,
+    project_root,
+    errors,
+    *,
+    controller_only=False,
+):
+    if (
+        not isinstance(command, list)
+        or not command
+        or not all(_is_non_empty_string(part) for part in command)
+    ):
+        errors.append(f"{field_name} must be a non-empty string array")
+        return
+    if not (
+        _verification_command_allowed(command[0], project_root)
         or (
             controller_only
             and _controller_verification_command_allowed(command)
@@ -2934,9 +3100,194 @@ def validate_taskpack(taskpack_dir):
             "python -m unittest discover"
         )
 
+
+def _validate_taskpack_task_graph(backlog, taskpack, errors):
+    if not isinstance(backlog, dict):
+        return
+    version = backlog.get("task_graph_schema_version", "task_graph.v1")
+    if version not in ("task_graph.v1", TASKPACK_TASK_GRAPH_SCHEMA_VERSION):
+        errors.append("backlog.task_graph_schema_version must be task_graph.v1 or task_graph.v2")
+        return
+    if version != TASKPACK_TASK_GRAPH_SCHEMA_VERSION:
+        if "requirement_delivery" in backlog:
+            errors.append("backlog.requirement_delivery requires task_graph.v2")
+        return
+    if "requirement_delivery" not in backlog:
+        errors.append("task_graph.v2 requires backlog.requirement_delivery (use [] for a partial plan)")
+    authority = taskpack.get("semantic_authority")
+    if not isinstance(authority, dict):
+        errors.append("task_graph.v2 requires taskpack.semantic_authority")
+        return
+    if not isinstance(backlog.get("items"), list):
+        return
     if errors:
-        raise TaskpackValidationError("; ".join(errors))
-    return {"status": "accepted", "taskpack_id": taskpack_id, "errors": []}
+        return
+    try:
+        TaskGraph(backlog, contract=task_graph_contract(backlog, taskpack))
+    except TaskGraphError as exc:
+        errors.append(str(exc))
+
+
+def _validate_semantic_authority_contract(authority, items, errors, *, required):
+    if authority is None:
+        if required:
+            errors.append(
+                "taskpack_verification.v2 requires taskpack.semantic_authority"
+            )
+        return
+    if not isinstance(authority, dict):
+        errors.append("semantic_authority must be an object")
+        return
+    if authority.get("schema_version") != TASKPACK_SEMANTIC_AUTHORITY_SCHEMA_VERSION:
+        errors.append(
+            "semantic_authority.schema_version must be taskpack_semantic_authority.v1"
+        )
+    requirements = authority.get("requirements")
+    if not isinstance(requirements, list) or not requirements:
+        errors.append("semantic_authority.requirements must be a non-empty list")
+        requirements = []
+    requirement_ids = set()
+    for index, requirement in enumerate(requirements):
+        label = f"semantic_authority.requirements[{index}]"
+        if not isinstance(requirement, dict):
+            errors.append(f"{label} must be an object")
+            continue
+        requirement_id = requirement.get("requirement_id")
+        if not _is_non_empty_string(requirement_id):
+            errors.append(f"{label}.requirement_id must be a non-empty string")
+        elif requirement_id in requirement_ids:
+            errors.append(f"duplicate semantic requirement_id: {requirement_id}")
+        else:
+            requirement_ids.add(requirement_id)
+        if not _is_non_empty_string(requirement.get("statement")):
+            errors.append(f"{label}.statement must be a non-empty string")
+        source_refs = requirement.get("source_refs")
+        if (
+            not isinstance(source_refs, list)
+            or not source_refs
+            or not all(_is_non_empty_string(ref) for ref in source_refs)
+        ):
+            errors.append(f"{label}.source_refs must be a non-empty string array")
+
+    gaps = authority.get("semantic_gaps", [])
+    if not isinstance(gaps, list):
+        errors.append("semantic_authority.semantic_gaps must be a list")
+        gaps = []
+    gap_ids = set()
+    for index, gap in enumerate(gaps):
+        label = f"semantic_authority.semantic_gaps[{index}]"
+        if not isinstance(gap, dict):
+            errors.append(f"{label} must be an object")
+            continue
+        gap_id = gap.get("gap_id")
+        if not _is_non_empty_string(gap_id):
+            errors.append(f"{label}.gap_id must be a non-empty string")
+        elif gap_id in gap_ids:
+            errors.append(f"duplicate semantic gap_id: {gap_id}")
+        else:
+            gap_ids.add(gap_id)
+        if not _is_non_empty_string(gap.get("statement")):
+            errors.append(f"{label}.statement must be a non-empty string")
+        status = gap.get("status")
+        if status not in {"open", "resolved"}:
+            errors.append(f"{label}.status must be open or resolved")
+        evidence = gap.get("resolution_evidence", [])
+        if not isinstance(evidence, list) or not all(
+            _is_non_empty_string(ref) for ref in evidence
+        ):
+            errors.append(f"{label}.resolution_evidence must be a string array")
+        if status == "resolved":
+            if not evidence:
+                errors.append(
+                    f"{label} resolved semantic gap requires resolution_evidence"
+                )
+            if gap.get("resolved_by_role") not in {
+                "semantic_architecture_agent",
+                "operator",
+            }:
+                errors.append(
+                    f"{label}.resolved_by_role must be semantic_architecture_agent or operator"
+                )
+        elif gap.get("resolved_by_role") is not None:
+            errors.append(f"{label} open semantic gap cannot declare resolved_by_role")
+
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        task_id = item.get("task_id") or "<unknown>"
+        bound_requirements = item.get("requirement_ids")
+        if not isinstance(bound_requirements, list) or not bound_requirements:
+            errors.append(f"{task_id} requirement_ids must be a non-empty list")
+            bound_requirements = []
+        for requirement_id in bound_requirements:
+            if not _is_non_empty_string(requirement_id) or requirement_id not in requirement_ids:
+                errors.append(
+                    f"{task_id} references unknown requirement_id: {requirement_id}"
+                )
+        criteria = item.get("acceptance_criteria")
+        bindings = item.get("acceptance_bindings")
+        if not isinstance(criteria, list) or not criteria or not all(_is_non_empty_string(value) for value in criteria):
+            errors.append(f"{task_id} acceptance_criteria must be a non-empty list of strings")
+            criteria = []
+        if not isinstance(bindings, list) or not bindings:
+            errors.append(f"{task_id} acceptance_bindings must be a non-empty list")
+            bindings = []
+        bound_criteria = set()
+        for index, binding in enumerate(bindings):
+            label = f"{task_id} acceptance_bindings[{index}]"
+            if not isinstance(binding, dict):
+                errors.append(f"{label} must be an object")
+                continue
+            criterion = binding.get("criterion")
+            if not _is_non_empty_string(criterion) or criterion not in criteria:
+                errors.append(f"{label}.criterion must match acceptance_criteria")
+            else:
+                bound_criteria.add(criterion)
+            refs = binding.get("requirement_ids")
+            if not isinstance(refs, list) or not refs:
+                errors.append(f"{label}.requirement_ids must be a non-empty list")
+                continue
+            for requirement_id in refs:
+                if not _is_non_empty_string(requirement_id) or requirement_id not in requirement_ids:
+                    errors.append(
+                        f"{label} references unknown requirement_id: {requirement_id}"
+                    )
+        for criterion in criteria:
+            if criterion not in bound_criteria:
+                errors.append(
+                    f"{task_id} acceptance criterion lacks requirement binding: {criterion}"
+                )
+
+
+def _validate_semantic_authority_for_freeze(loaded):
+    taskpack = loaded.get("taskpack") if isinstance(loaded, dict) else None
+    authority = (
+        taskpack.get("semantic_authority")
+        if isinstance(taskpack, dict)
+        else None
+    )
+    if not isinstance(authority, dict):
+        return
+    open_gaps = [
+        gap.get("gap_id")
+        for gap in authority.get("semantic_gaps", [])
+        if isinstance(gap, dict) and gap.get("status") == "open"
+    ]
+    if not open_gaps:
+        return
+    backlog = loaded.get("backlog") if isinstance(loaded, dict) else None
+    items = backlog.get("items", []) if isinstance(backlog, dict) else []
+    non_semantic_tasks = [
+        item.get("task_id") or "<unknown>"
+        for item in items
+        if isinstance(item, dict)
+        and item.get("required_role") != "semantic_architecture_agent"
+    ]
+    if non_semantic_tasks:
+        raise TaskpackValidationError(
+            "cannot freeze implementation tasks with open semantic gaps: "
+            + ", ".join(sorted(str(gap_id) for gap_id in open_gaps))
+        )
 
 
 def _taskpack_independent_review_mode(taskpack, errors):
@@ -3298,6 +3649,12 @@ def _default_goal_alignment(goal):
 
 def classify_goal_kind(goal):
     normalized = str(goal or "").lower()
+    semantic_audit_markers = [
+        "semantic architecture preflight",
+        "semantic preflight",
+        "read-only semantic",
+        "requirements clarification",
+    ]
     audit_markers = [
         "audit",
         "review",
@@ -3307,9 +3664,21 @@ def classify_goal_kind(goal):
         "审计",
         "评估",
     ]
-    if any(marker in normalized for marker in OPTIMIZATION_INTENT_MARKERS):
+    if any(marker in normalized for marker in semantic_audit_markers):
+        return "audit"
+    intent_text = re.sub(
+        r"\b(?:do not|without|never)\b[^.;\n]{0,160}\bbenchmark(?:[- ]gold)?\b",
+        "",
+        normalized,
+    )
+    if any(marker in intent_text for marker in OPTIMIZATION_INTENT_MARKERS):
         return "optimization"
-    if any(marker in normalized for marker in audit_markers):
+    if re.match(
+        r"^\s*(?:implement|add|fix|repair|recover|build|create|change|update|modify)\b",
+        intent_text,
+    ):
+        return "implementation"
+    if any(marker in intent_text for marker in audit_markers):
         return "audit"
     return "implementation"
 
@@ -3392,6 +3761,35 @@ def _default_agent_pool_agents(goal_kind, role_routing=True, implementation_risk
     return agents
 
 
+def _default_semantic_authority(goal):
+    # Preserve the supplied goal verbatim; this is not repository semantic analysis.
+    return {
+        "schema_version": TASKPACK_SEMANTIC_AUTHORITY_SCHEMA_VERSION,
+        "requirements": [{
+            "requirement_id": "REQ-001",
+            "statement": goal,
+            "source_refs": ["taskpack.original_goal"],
+        }],
+        "semantic_gaps": [],
+    }
+
+
+def _default_task_requirement_binding(task_id, *, repository_mapping=False):
+    criterion = (
+        "The handoff cites inspected files, relevant entry points, verification candidates "
+        "and unresolved questions for the original goal; it does not claim full delivery."
+        if repository_mapping else
+        "Report focused verification evidence against the original goal on the inspected "
+        "code state, including remaining gaps; verified existing behavior needs no code change."
+    )
+    return {
+        "work_unit_id": task_id,
+        "requirement_ids": ["REQ-001"],
+        "acceptance_criteria": [criterion],
+        "acceptance_bindings": [{"criterion": criterion, "requirement_ids": ["REQ-001"]}],
+    }
+
+
 def _default_backlog_items(
     goal,
     goal_kind,
@@ -3409,6 +3807,7 @@ def _default_backlog_items(
     )
     implementation_item = {
         "task_id": task_id,
+        **_default_task_requirement_binding(task_id),
         "milestone_id": "TASKPACK-M0",
         "objective": _default_task_objective(goal, goal_kind),
         "work_type": _default_work_type(goal_kind),
@@ -3432,6 +3831,7 @@ def _default_backlog_items(
 
     repo_map_item = {
         "task_id": repo_map_task_id,
+        **_default_task_requirement_binding(repo_map_task_id, repository_mapping=True),
         "milestone_id": "TASKPACK-M0",
         "objective": (
             "Map repository structure, identify relevant files and entry points, "
@@ -3771,6 +4171,7 @@ def freeze_taskpack(
     taskpack_dir = Path(taskpack_dir).resolve()
     validation = validate_taskpack(taskpack_dir)
     loaded = load_taskpack(taskpack_dir)
+    _validate_semantic_authority_for_freeze(loaded)
     if (
         loaded["taskpack"].get("execution_mode")
         == "controller_only"
@@ -4181,15 +4582,27 @@ def build_taskpack_runtime_args(
             )
         verification_command = list(trusted_verification_command)
     else:
-        verification_command = _validate_taskpack_verification_command(
+        verification_commands = _taskpack_verification_commands(
             loaded.get("verification")
         )
+        verification_command = verification_commands["task_delta"]
+        final_candidate_verification_command = verification_commands[
+            "final_candidate"
+        ]
         if trusted_project_root is not None:
             verification_command = _rebase_taskpack_command(
                 verification_command,
                 declared_project_root,
                 project_root,
             )
+            if final_candidate_verification_command is not None:
+                final_candidate_verification_command = _rebase_taskpack_command(
+                    final_candidate_verification_command,
+                    declared_project_root,
+                    project_root,
+                )
+    if trusted_verification_command is not None:
+        final_candidate_verification_command = None
     command_json = json.dumps(verification_command)
     if trusted_verification_timeout_seconds is not None:
         if (
@@ -4248,6 +4661,13 @@ def build_taskpack_runtime_args(
         args.extend(["--codex-model", codex_model])
     args.append("--integrate-accepted-patch")
     args.extend(["--integration-verification-command-json", command_json])
+    if final_candidate_verification_command is not None:
+        args.extend(
+            [
+                "--final-candidate-verification-command-json",
+                json.dumps(final_candidate_verification_command),
+            ]
+        )
     if trusted_verification_timeout_seconds is not None:
         args.extend(
             [
@@ -4266,18 +4686,33 @@ def build_taskpack_runtime_args(
 
 def _raise_if_semantic_authoring_required_for_runtime(loaded):
     taskpack = loaded.get("taskpack") if isinstance(loaded, dict) else {}
-    if isinstance(taskpack, dict) and taskpack.get("semantic_authoring_required"):
+    backlog = loaded.get("backlog") if isinstance(loaded, dict) else {}
+    items = backlog.get("items") if isinstance(backlog, dict) else []
+    semantic_execution = (
+        isinstance(items, list)
+        and bool(items)
+        and all(
+            isinstance(item, dict)
+            and item.get("required_role") == "semantic_architecture_agent"
+            for item in items
+        )
+    )
+    if (
+        isinstance(taskpack, dict)
+        and taskpack.get("semantic_authoring_required")
+        and not semantic_execution
+    ):
         taskpack_id = taskpack.get("taskpack_id") or "unknown"
         raise TaskpackValidationError(
             "semantic authoring required before runtime launch "
             f"for taskpack {taskpack_id}; materialize an executable taskpack first"
         )
-    backlog = loaded.get("backlog") if isinstance(loaded, dict) else {}
-    items = backlog.get("items") if isinstance(backlog, dict) else []
     if not isinstance(items, list):
         return
     for item in items:
         if not isinstance(item, dict):
+            continue
+        if item.get("required_role") == "semantic_architecture_agent":
             continue
         blockers = item.get("blockers")
         has_semantic_blocker = isinstance(blockers, list) and "semantic_authoring_required" in blockers
@@ -4400,13 +4835,47 @@ def _validate_taskpack_runtime_backend(runtime):
 
 
 def _validate_taskpack_verification_command(verification):
+    return _taskpack_verification_commands(verification)["task_delta"]
+
+
+def _taskpack_verification_commands(verification):
     if not isinstance(verification, dict):
         raise TaskpackValidationError("verification must be an object")
-
-    command = verification.get("command")
-    if not isinstance(command, list) or not command or not all(isinstance(part, str) for part in command):
-        raise TaskpackValidationError("verification.command must be a non-empty string array")
-    return command
+    schema_version = verification.get(
+        "verification_schema_version",
+        TASKPACK_VERIFICATION_SCHEMA_VERSION,
+    )
+    if schema_version == TASKPACK_PHASED_VERIFICATION_SCHEMA_VERSION:
+        task_delta = verification.get("task_delta")
+        final_candidate = verification.get("final_candidate")
+        if not isinstance(task_delta, dict) or not isinstance(
+            final_candidate,
+            dict,
+        ):
+            raise TaskpackValidationError(
+                "taskpack_verification.v2 requires task_delta and final_candidate"
+            )
+        commands = {
+            "task_delta": task_delta.get("command"),
+            "final_candidate": final_candidate.get("command"),
+        }
+    else:
+        commands = {
+            "task_delta": verification.get("command"),
+            "final_candidate": None,
+        }
+    for phase, command in commands.items():
+        if command is None and phase == "final_candidate":
+            continue
+        if (
+            not isinstance(command, list)
+            or not command
+            or not all(_is_non_empty_string(part) for part in command)
+        ):
+            raise TaskpackValidationError(
+                f"verification.{phase}.command must be a non-empty string array"
+            )
+    return commands
 
 
 def _require_semantic_skeleton(loaded):
@@ -4468,6 +4937,10 @@ def _derive_semantic_task_from_loaded_skeleton(loaded):
         "risk_target": item.get("risk_target") or "L1",
         "depends_on": item.get("depends_on") if isinstance(item.get("depends_on"), list) else [],
         "evidence_paths": evidence_paths,
+        **{
+            field: copy.deepcopy(item[field])
+            for field in TASKPACK_TASK_GRAPH_TASK_FIELDS if field in item
+        },
         "verification_command": _semantic_verification_command_from_context(
             context_refs,
             verification,
@@ -4758,6 +5231,9 @@ def _validate_semantic_task_materialization(semantic_task):
     }
     if not result["verification_command"]:
         raise TaskpackValidationError("semantic_task.verification_command must be a non-empty string array")
+    for field in TASKPACK_TASK_GRAPH_TASK_FIELDS:
+        if field in semantic_task:
+            result[field] = copy.deepcopy(semantic_task[field])
     return result
 
 
@@ -6170,10 +6646,24 @@ def _render_readme(taskpack, backlog, verification):
                     "",
                 ]
             )
-    lines.extend(
-        [
-            f"Verification: `{json.dumps(verification['command'])}`",
-            "",
-        ]
-    )
+    verification_commands = _taskpack_verification_commands(verification)
+    final_candidate_command = verification_commands["final_candidate"]
+    if final_candidate_command is None:
+        lines.extend(
+            [
+                f"Verification: `{json.dumps(verification_commands['task_delta'])}`",
+                "",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                "Task-delta verification: "
+                f"`{json.dumps(verification_commands['task_delta'])}`",
+                "",
+                "Final-candidate verification: "
+                f"`{json.dumps(final_candidate_command)}`",
+                "",
+            ]
+        )
     return "\n".join(lines)

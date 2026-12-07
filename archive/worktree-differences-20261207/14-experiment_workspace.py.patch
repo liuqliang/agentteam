@@ -1,0 +1,40 @@
+diff --git a/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_workspace.py b/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_workspace.py
+index e6ae95915abfe273e77235fada2240bb40915b85..49028715908a92eea17c39cd67620f43b248a05a 100644
+--- a/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_workspace.py
++++ b/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_workspace.py
+@@ -517,11 +517,17 @@ def cleanup_clean_snapshot(run_dir, *, sealed_result_path):
+                     "snapshot cleanup target is not a directory"
+                 )
+             shutil.rmtree(snapshot_path)
++            _fsync_directory(run_dir)
+         else:
+             record["cleanup_status"] = "already_absent"
+     except Exception as exc:
++        error = f"{type(exc).__name__}: {exc}"
+         record["cleanup_status"] = "failed"
+-        record["error"] = f"{type(exc).__name__}: {exc}"
++        record["error"] = error
++        record["error_type"] = type(exc).__name__
++        record["error_sha256"] = hashlib.sha256(
++            error.encode("utf-8")
++        ).hexdigest()
+ 
+     after_sha256 = _result_digest(result_path)
+     if after_sha256 != before_sha256:
+@@ -905,6 +911,16 @@ def _fsync_result_tree(path):
+             os.close(fd)
+ 
+ 
++def _fsync_directory(path):
++    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
++    flags |= getattr(os, "O_NOFOLLOW", 0)
++    fd = os.open(path, flags)
++    try:
++        os.fsync(fd)
++    finally:
++        os.close(fd)
++
++
+ def _utc_timestamp():
+     return (
+         datetime.now(UTC)

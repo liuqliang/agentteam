@@ -2651,6 +2651,9 @@ def _terminal_usage(stdout, context, *, terminal_status):
         is True,
         "lineage_status": context.get("provider_lineage_status"),
     }
+    if session_context["lineage_status"] == "native_exec_invocation":
+        if _provider_lineage(stdout, {}).get("provider_session_id") != session_context["provider_session_id"]:
+            return {**_unavailable_usage(terminal_status), "unavailable_reason": "provider_session_lineage_ambiguous"}
     usage = parse_terminal_usage_from_jsonl(
         stdout,
         provider_usage_scope=context.get("provider_usage_scope"),
@@ -2690,6 +2693,8 @@ def _provider_lineage(stdout, context):
             continue
         if not isinstance(event, dict):
             continue
+        if event.get("type") == "thread.started" and isinstance(event.get("thread_id"), str):
+            session_id = event["thread_id"]
         for source in (event, event.get("usage"), event.get("token_usage")):
             if not isinstance(source, dict):
                 continue

@@ -1,0 +1,225 @@
+diff --git a/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_modes.py b/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_modes.py
+index 64e7b0aab55f5d0599c4557ba75c2d3fe4d7019f..c60c02ac84c3de3372b4364e26b11594e8fb5940 100644
+--- a/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_modes.py
++++ b/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_modes.py
+@@ -34,6 +34,8 @@ from .experiment_results import (
+ )
+ from .experiment_workspace import (
+     allocate_clean_snapshot,
++    cleanup_clean_snapshot,
++    load_clean_snapshot_cleanup_receipt,
+     verify_clean_snapshot,
+ )
+ from .experiment_sandbox import (
+@@ -263,19 +265,45 @@ class ExperimentCommonFinalizer:
+             evaluation,
+             sealed,
+         )
++        cleanup = cleanup_clean_snapshot(
++            request.run_dir,
++            sealed_result_path=sealed["result_dir"],
++        )
++        sealed_after_cleanup = load_experiment_result_bundle(
++            request.run_dir
++        )
++        if (
++            sealed_after_cleanup["bundle_sha256"]
++            != sealed["bundle_sha256"]
++        ):
++            raise ExperimentModeError(
++                "sealed result digest changed during snapshot cleanup"
++            )
++        _validate_sealed_mode_result(
++            request,
++            mode_result,
++            invocation_set_reference,
++            evaluation,
++            sealed_after_cleanup,
++        )
++        cleanup_status = _effective_cleanup_status(cleanup)
+         return {
+             **copy.deepcopy(mode_result),
+             "evaluation": evaluation,
+             "sealed_result": {
+-                "result_dir": sealed["result_dir"],
+-                "bundle_sha256": sealed["bundle_sha256"],
+-                "terminal_status": sealed["bundle"][
++                "result_dir": sealed_after_cleanup["result_dir"],
++                "bundle_sha256": sealed_after_cleanup[
++                    "bundle_sha256"
++                ],
++                "terminal_status": sealed_after_cleanup["bundle"][
+                     "terminal_status"
+                 ],
+-                "acceptance_status": sealed["bundle"][
++                "acceptance_status": sealed_after_cleanup["bundle"][
+                     "acceptance_result"
+                 ]["status"],
++                "cleanup_status": cleanup_status,
+             },
++            "cleanup_receipt": copy.deepcopy(cleanup),
+             "invocation_set_reference": copy.deepcopy(
+                 invocation_set_reference
+             ),
+@@ -309,7 +337,7 @@ class ExperimentModeController:
+                 "run mode is absent from the protocol"
+             )
+         run_dir = Path(run_dir).resolve(strict=True)
+-        project_root = Path(project_root).resolve(strict=True)
++        project_root = Path(project_root).resolve(strict=False)
+         authority_root = Path(authority_root).resolve(strict=True)
+         if run_dir.name != run_manifest["experiment_run_id"]:
+             raise ExperimentModeError(
+@@ -321,15 +349,32 @@ class ExperimentModeController:
+             raise ExperimentModeError(
+                 "mode project root is not the run-local snapshot"
+             )
+-        try:
+-            verify_clean_snapshot(
+-                project_root,
+-                protocol["repository"],
+-            )
+-        except Exception as exc:
+-            raise ExperimentModeError(
+-                "mode project root is not the verified clean snapshot"
+-            ) from exc
++        if project_root.exists():
++            try:
++                verify_clean_snapshot(
++                    project_root,
++                    protocol["repository"],
++                )
++            except Exception as exc:
++                raise ExperimentModeError(
++                    "mode project root is not the verified clean snapshot"
++                ) from exc
++        else:
++            try:
++                sealed = load_experiment_result_bundle(run_dir)
++            except Exception as exc:
++                raise ExperimentModeError(
++                    "mode project root is not the verified clean snapshot"
++                ) from exc
++            if (
++                sealed["bundle"]["experiment_run_id"]
++                != run_manifest["experiment_run_id"]
++                or sealed["bundle"]["run_manifest_sha256"]
++                != canonical_json_sha256(run_manifest)
++            ):
++                raise ExperimentModeError(
++                    "missing snapshot has no bound sealed terminal result"
++                )
+         controller_reference = (
+             validate_experiment_controller_reference(
+                 controller_reference,
+@@ -438,6 +483,32 @@ class ExperimentModeController:
+                 self.runtime_release_identity
+             ),
+         )
++        if (self.run_dir / "results" / "terminal").is_dir():
++            sequence = _begin_mode_execution(
++                self.controller_reference["controller_root"],
++                self.protocol,
++                self.run_manifest,
++            )
++            if sequence["execution_status"] == "already_completed":
++                return _replayed_mode_result(
++                    self.run_dir,
++                    self.run_manifest,
++                )
++            if sequence["execution_status"] == "interrupted":
++                replayed = _replayed_mode_result(
++                    self.run_dir,
++                    self.run_manifest,
++                )
++                _complete_mode_execution(
++                    self.controller_reference["controller_root"],
++                    self.protocol,
++                    self.run_manifest,
++                    sealed_result=replayed["sealed_result"],
++                )
++                return replayed
++            raise ExperimentModeError(
++                "sealed terminal result has no recoverable mode attempt"
++            )
+         adapter.preflight(request)
+         sequence = _begin_mode_execution(
+             self.controller_reference["controller_root"],
+@@ -2192,27 +2263,72 @@ def _fail_mode_execution(
+ 
+ def _replayed_mode_result(run_dir, run_manifest):
+     sealed = load_experiment_result_bundle(run_dir)
++    expected = {
++        "experiment_run_id": run_manifest["experiment_run_id"],
++        "protocol_sha256": run_manifest["protocol_sha256"],
++        "run_manifest_sha256": canonical_json_sha256(run_manifest),
++        "mode": run_manifest["mode"],
++    }
++    if any(
++        sealed["bundle"].get(field) != value
++        for field, value in expected.items()
++    ):
++        raise ExperimentModeError(
++            "replayed sealed result differs from run authority"
++        )
++    cleanup = load_clean_snapshot_cleanup_receipt(run_dir)
++    if cleanup is None:
++        cleanup = cleanup_clean_snapshot(
++            run_dir,
++            sealed_result_path=sealed["result_dir"],
++        )
++    sealed_after_cleanup = load_experiment_result_bundle(run_dir)
++    if sealed_after_cleanup["bundle_sha256"] != sealed["bundle_sha256"]:
++        raise ExperimentModeError(
++            "replayed sealed result changed during snapshot cleanup"
++        )
++    cleanup_status = _effective_cleanup_status(cleanup)
+     return {
+         "schema_version": MODE_RESULT_SCHEMA_VERSION,
+         "experiment_run_id": run_manifest["experiment_run_id"],
+         "protocol_sha256": run_manifest["protocol_sha256"],
+         "run_manifest_sha256": canonical_json_sha256(run_manifest),
+         "mode": run_manifest["mode"],
+-        "terminal_status": sealed["bundle"]["terminal_status"],
++        "terminal_status": sealed_after_cleanup["bundle"][
++            "terminal_status"
++        ],
+         "replayed": True,
+         "sealed_result": {
+-            "result_dir": sealed["result_dir"],
+-            "bundle_sha256": sealed["bundle_sha256"],
+-            "terminal_status": sealed["bundle"][
++            "result_dir": sealed_after_cleanup["result_dir"],
++            "bundle_sha256": sealed_after_cleanup["bundle_sha256"],
++            "terminal_status": sealed_after_cleanup["bundle"][
+                 "terminal_status"
+             ],
+-            "acceptance_status": sealed["bundle"][
++            "acceptance_status": sealed_after_cleanup["bundle"][
+                 "acceptance_result"
+             ]["status"],
++            "cleanup_status": cleanup_status,
+         },
++        "cleanup_receipt": copy.deepcopy(cleanup),
+     }
+ 
+ 
++def _effective_cleanup_status(cleanup):
++    receipt = cleanup.get("receipt") if isinstance(cleanup, dict) else None
++    if not isinstance(receipt, dict):
++        raise ExperimentModeError(
++            "clean snapshot cleanup returned no immutable receipt"
++        )
++    status = receipt.get("cleanup_status")
++    if status in {"removed", "already_absent"}:
++        return "completed"
++    if status == "failed":
++        return "failed"
++    raise ExperimentModeError(
++        "clean snapshot cleanup receipt status is invalid"
++    )
++
++
+ def _load_mode_order_authority(controller_root, protocol):
+     path = Path(controller_root) / "experiment-mode-order.json"
+     if path.is_symlink() or not path.is_file():

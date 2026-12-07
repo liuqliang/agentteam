@@ -1,0 +1,448 @@
+diff --git a/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/agentteam.py b/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/agentteam.py
+index e313c10bf3871d204ca3b171478e1ed4089e8a9b..2285b7a044450ee3450c832274ae4d113e43391c 100644
+--- a/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/agentteam.py
++++ b/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/agentteam.py
+@@ -159,6 +159,7 @@ from .two_phase_scheduler import TwoPhaseFileScheduler
+ 
+ 
+ AUTHOR_RUNTIME_CHOICES = ["fake", "codex", "deterministic"]
++PURSUE_RECAP_SCHEMA_VERSION = "pursue_recap.v1"
+ _PHASE1_REPORT_REVIEW_PATHS = [
+     "experiments/native_agentteam_runtime/implementation_artifacts/reports/"
+     "phase1-model-invocation-usage.md",
+@@ -890,7 +891,19 @@ def _add_pursue_parser(subcommands):
+     parser.add_argument("--goal", help="Long-running goal. Prompted when omitted.")
+     parser.add_argument("--taskpack-id", help="Optional safe id for the first taskpack.")
+     parser.add_argument("--work-root", help="Override the profile work root for this pursue run.")
+-    parser.add_argument("--max-rounds", type=int, default=3, help="Maximum taskpack rounds to run.")
++    parser.add_argument(
++        "--max-rounds",
++        type=int,
++        help="Maximum total taskpack rounds. Defaults to 3, or the persisted limit with --resume.",
++    )
++    parser.add_argument(
++        "--resume",
++        action="store_true",
++        help=(
++            "Resume the parent pursue loop identified by --taskpack-id after its latest "
++            "frozen run has been continued."
++        ),
++    )
+     review_gate = parser.add_mutually_exclusive_group()
+     review_gate.add_argument(
+         "--stop-on-review-gate",
+@@ -2514,8 +2527,30 @@ def _write_init_text(summary):
+ def _handle_pursue(args):
+     project_root = Path(args.project_root or ".").resolve()
+     profile = load_project_profile(project_root)
+-    goal = args.goal or _prompt_text("Long-running goal", required=True)
+-    max_rounds = int(args.max_rounds or 0)
++    work_root = Path(args.work_root or profile["work_root"]).resolve()
++    persisted_recap = None
++    if args.resume:
++        if not args.taskpack_id:
++            raise AgentTeamCliError(
++                "--taskpack-id is required with --resume",
++                missing_argument="--taskpack-id",
++            )
++        persisted_recap = _read_pursue_recap_for_resume(work_root, args.taskpack_id)
++    goal = args.goal or (
++        persisted_recap.get("goal") if isinstance(persisted_recap, dict) else None
++    )
++    if not goal:
++        goal = _prompt_text("Long-running goal", required=True)
++    persisted_max_rounds = (
++        persisted_recap.get("max_rounds")
++        if isinstance(persisted_recap, dict)
++        else None
++    )
++    max_rounds = int(
++        args.max_rounds
++        if args.max_rounds is not None
++        else (persisted_max_rounds if persisted_max_rounds is not None else 3)
++    )
+     if max_rounds < 1:
+         raise AgentTeamCliError("max rounds must be at least 1", max_rounds=max_rounds)
+ 
+@@ -2533,19 +2568,96 @@ def _handle_pursue(args):
+ 
+ 
+ def _run_pursue_loop(args, *, project_root, profile, goal, max_rounds):
+-    rounds = []
+     args._active_pursue_id = (
+         getattr(args, "taskpack_id", None)
+         or f"pursue-{int(time.time())}"
+     )
+     work_root = Path(args.work_root or profile["work_root"]).resolve()
+-    current_goal = goal
+-    source_report = None
+-    latest_source_report = None
+-    goal_memory = None
+-    goal_memory_path = None
+-    stop_reason = None
+-    for round_index in range(1, max_rounds + 1):
++    recovery = None
++    if bool(getattr(args, "resume", False)):
++        continuation = _load_pursue_continuation(
++            work_root=work_root,
++            pursue_id=args._active_pursue_id,
++            goal=goal,
++            max_rounds=max_rounds,
++        )
++        rounds = continuation["rounds"]
++        goal_memory = continuation["goal_memory"]
++        goal_memory_path = continuation["goal_memory_path"]
++        latest_source_report = _refresh_pursue_continuation_round(
++            rounds[-1],
++            work_root=work_root,
++            project=profile.get("project_key") or "agentteam",
++        )
++        latest_stop_reason = _pursue_stop_reason(
++            rounds[-1],
++            allow_review_gate_follow_up=bool(args.allow_review_gate_follow_up),
++        )
++        if rounds[-1].get("status") == "unknown":
++            raise AgentTeamCliError(
++                "latest pursue run has no settled resumable status",
++                pursue_id=args._active_pursue_id,
++                taskpack_id=rounds[-1].get("taskpack_id"),
++                run_status=rounds[-1].get("run_status"),
++            )
++        if latest_stop_reason == "stopped":
++            raise AgentTeamCliError(
++                "latest pursue run is still stopped; continue that frozen run before resuming the parent loop",
++                pursue_id=args._active_pursue_id,
++                taskpack_id=rounds[-1].get("taskpack_id"),
++                run_dir=rounds[-1].get("run_dir"),
++                next_command=f"agentteam continue --run-dir {rounds[-1].get('run_dir')}",
++            )
++        recovery = {
++            "resume_status": "continued_parent_loop",
++            "resumed_at": _format_utc_timestamp(datetime.now(UTC)),
++            "resumed_from_stop_reason": continuation["recap"].get("stop_reason"),
++            "rounds_before_resume": len(rounds),
++            "latest_taskpack_id": rounds[-1].get("taskpack_id"),
++            "repeated_completed_rounds": 0,
++        }
++        goal_memory = build_goal_memory(
++            pursue_id=args._active_pursue_id,
++            original_goal=goal,
++            work_root=work_root,
++            rounds=rounds,
++            source_report=latest_source_report,
++            stop_reason=latest_stop_reason,
++            previous_memory=goal_memory,
++        )
++        goal_memory_path = write_goal_memory(work_root, goal_memory)
++        goal_memory["memory_path"] = str(goal_memory_path)
++        rounds[-1]["goal_memory_path"] = str(goal_memory_path)
++        source_report = latest_source_report
++        current_goal = goal_memory.get("current_next_step") or goal
++        stop_reason = latest_stop_reason
++        if stop_reason is None and len(rounds) < max_rounds:
++            queue_summary = _pursue_follow_up_queue_summary(
++                source_report=latest_source_report,
++                goal_memory=goal_memory,
++                source_run_dir=Path(rounds[-1]["run_dir"]),
++            )
++            rounds[-1]["follow_up_queue"] = _compact_pursue_queue_summary(queue_summary)
++            if queue_summary.get("next_goal"):
++                rounds[-1]["selected_next_goal"] = queue_summary["next_goal"]
++            if queue_summary.get("queue_status") == "ready":
++                current_goal = queue_summary["next_goal"]
++            else:
++                stop_reason = "follow_up_queue_empty"
++        start_round = len(rounds) + 1
++    else:
++        rounds = []
++        current_goal = goal
++        source_report = None
++        latest_source_report = None
++        goal_memory = None
++        goal_memory_path = None
++        stop_reason = None
++        start_round = 1
++
++    for round_index in range(start_round, max_rounds + 1):
++        if stop_reason is not None:
++            break
+         initial_integration_base_ref = _pursue_next_integration_base_ref(source_report)
+         reusable_repo_map_handoff = _reusable_repo_map_handoff_path(source_report)
+         if source_report is not None:
+@@ -2647,6 +2759,7 @@ def _run_pursue_loop(args, *, project_root, profile, goal, max_rounds):
+         stop_reason=stop_reason,
+         work_root=work_root,
+         goal_memory_path=goal_memory_path,
++        recovery=recovery,
+     )
+     recap_path = _write_pursue_recap(work_root, recap)
+     return {
+@@ -2661,6 +2774,8 @@ def _run_pursue_loop(args, *, project_root, profile, goal, max_rounds):
+         "pursue_recap_path": str(recap_path),
+         "goal_memory_path": str(goal_memory_path) if goal_memory_path else None,
+         "operator_next_action": recap.get("operator_next_action"),
++        "recovery_commands": recap.get("recovery_commands"),
++        "recovery": recovery,
+     }
+ 
+ 
+@@ -2674,11 +2789,22 @@ def _pursue_id(args, rounds):
+     return f"pursue-{int(time.time())}"
+ 
+ 
+-def _build_pursue_recap(*, pursue_id, goal, max_rounds, rounds, stop_reason, work_root, goal_memory_path=None):
++def _build_pursue_recap(
++    *,
++    pursue_id,
++    goal,
++    max_rounds,
++    rounds,
++    stop_reason,
++    work_root,
++    goal_memory_path=None,
++    recovery=None,
++):
+     latest = rounds[-1] if rounds else {}
+     latest_taskpack_id = latest.get("taskpack_id")
+     latest_report_path = latest.get("report_path")
+     recap = {
++        "recap_schema_version": PURSUE_RECAP_SCHEMA_VERSION,
+         "pursue_id": pursue_id,
+         "pursue_status": "stopped",
+         "goal": goal,
+@@ -2693,6 +2819,11 @@ def _build_pursue_recap(*, pursue_id, goal, max_rounds, rounds, stop_reason, wor
+         "runs": rounds,
+         "updated_at": _format_utc_timestamp(datetime.now(UTC)),
+     }
++    if isinstance(recovery, dict):
++        recap["recovery"] = recovery
++    recovery_commands = _pursue_recovery_commands(pursue_id, stop_reason, latest)
++    if recovery_commands:
++        recap["recovery_commands"] = recovery_commands
+     if isinstance(latest.get("follow_up_queue"), dict):
+         recap["latest_follow_up_queue"] = _compact_pursue_queue_summary(latest["follow_up_queue"])
+     if latest.get("selected_next_goal"):
+@@ -2711,6 +2842,195 @@ def _write_pursue_recap(work_root, recap):
+     return recap_path.resolve()
+ 
+ 
++def _pursue_recap_path(work_root, pursue_id):
++    return (
++        Path(work_root)
++        / "pursue"
++        / f"{_safe_pursue_artifact_id(pursue_id)}.json"
++    ).resolve()
++
++
++def _read_pursue_recap_for_resume(work_root, pursue_id):
++    recap_path = _pursue_recap_path(work_root, pursue_id)
++    if not recap_path.is_file():
++        raise AgentTeamCliError(
++            "pursue recap not found for resume",
++            pursue_id=pursue_id,
++            pursue_recap_path=str(recap_path),
++        )
++    try:
++        recap = json.loads(recap_path.read_text(encoding="utf-8"))
++    except (OSError, json.JSONDecodeError) as exc:
++        raise AgentTeamCliError(
++            "pursue recap is unreadable",
++            pursue_id=pursue_id,
++            pursue_recap_path=str(recap_path),
++        ) from exc
++    if not isinstance(recap, dict):
++        raise AgentTeamCliError(
++            "pursue recap must be a JSON object",
++            pursue_id=pursue_id,
++            pursue_recap_path=str(recap_path),
++        )
++    return recap
++
++
++def _load_pursue_continuation(*, work_root, pursue_id, goal, max_rounds):
++    work_root = Path(work_root).resolve()
++    recap = _read_pursue_recap_for_resume(work_root, pursue_id)
++    _require_pursue_resume_match("pursue_id", recap.get("pursue_id"), pursue_id)
++    _require_pursue_resume_match("goal", recap.get("goal"), goal)
++    _require_pursue_resume_match("work_root", recap.get("work_root"), str(work_root))
++    _require_pursue_resume_match("max_rounds", recap.get("max_rounds"), max_rounds)
++    if recap.get("pursue_status") != "stopped":
++        raise AgentTeamCliError(
++            "pursue recap is not in a resumable stopped state",
++            pursue_id=pursue_id,
++            pursue_status=recap.get("pursue_status"),
++        )
++
++    rounds = copy.deepcopy(recap.get("runs"))
++    if not isinstance(rounds, list) or not rounds:
++        raise AgentTeamCliError(
++            "pursue recap has no durable round cursor",
++            pursue_id=pursue_id,
++        )
++    _require_pursue_resume_match(
++        "rounds_completed",
++        recap.get("rounds_completed"),
++        len(rounds),
++    )
++    runs_root = (work_root / "runs").resolve()
++    for index, round_record in enumerate(rounds, start=1):
++        if not isinstance(round_record, dict):
++            raise AgentTeamCliError(
++                "pursue recap contains a non-object round record",
++                pursue_id=pursue_id,
++                round_index=index,
++            )
++        _require_pursue_resume_match("round", round_record.get("round"), index)
++        expected_taskpack_id = _pursue_taskpack_id(pursue_id, index)
++        _require_pursue_resume_match(
++            "taskpack_id",
++            round_record.get("taskpack_id"),
++            expected_taskpack_id,
++        )
++        expected_run_dir = (runs_root / expected_taskpack_id).resolve()
++        _require_pursue_resume_match(
++            "run_dir",
++            str(Path(round_record.get("run_dir") or "").resolve()),
++            str(expected_run_dir),
++        )
++        if not expected_run_dir.is_dir():
++            raise AgentTeamCliError(
++                "pursue round run directory is missing",
++                pursue_id=pursue_id,
++                round_index=index,
++                run_dir=str(expected_run_dir),
++            )
++
++    latest = rounds[-1]
++    _require_pursue_resume_match(
++        "latest_taskpack_id",
++        recap.get("latest_taskpack_id"),
++        latest.get("taskpack_id"),
++    )
++    _require_pursue_resume_match(
++        "latest_report_path",
++        recap.get("latest_report_path"),
++        latest.get("report_path"),
++    )
++    expected_memory_path = goal_memory_path(work_root, pursue_id)
++    _require_pursue_resume_match(
++        "goal_memory_path",
++        str(Path(recap.get("goal_memory_path") or "").resolve()),
++        str(expected_memory_path),
++    )
++    try:
++        memory = json.loads(expected_memory_path.read_text(encoding="utf-8"))
++    except (OSError, json.JSONDecodeError) as exc:
++        raise AgentTeamCliError(
++            "pursue goal memory is missing or unreadable",
++            pursue_id=pursue_id,
++            goal_memory_path=str(expected_memory_path),
++        ) from exc
++    if not isinstance(memory, dict):
++        raise AgentTeamCliError(
++            "pursue goal memory must be a JSON object",
++            pursue_id=pursue_id,
++            goal_memory_path=str(expected_memory_path),
++        )
++    _require_pursue_resume_match("goal_memory.pursue_id", memory.get("pursue_id"), pursue_id)
++    _require_pursue_resume_match(
++        "goal_memory.work_root",
++        memory.get("work_root"),
++        str(work_root),
++    )
++    _require_pursue_resume_match(
++        "goal_memory.rounds_completed",
++        memory.get("rounds_completed"),
++        len(rounds),
++    )
++    _require_pursue_resume_match(
++        "goal_memory.latest_taskpack_id",
++        memory.get("latest_taskpack_id"),
++        latest.get("taskpack_id"),
++    )
++    return {
++        "recap": recap,
++        "rounds": rounds,
++        "goal_memory": memory,
++        "goal_memory_path": expected_memory_path,
++    }
++
++
++def _require_pursue_resume_match(field, actual, expected):
++    if actual == expected:
++        return
++    raise AgentTeamCliError(
++        "pursue continuation state is inconsistent",
++        field=field,
++        expected=expected,
++        actual=actual,
++    )
++
++
++def _refresh_pursue_continuation_round(round_record, *, work_root, project):
++    run_dir = Path(round_record["run_dir"]).resolve()
++    report = build_run_completion_report(
++        run_dir,
++        project=project,
++        write_files=False,
++    )
++    _require_pursue_resume_match(
++        "completion_report.run_id",
++        report.get("run_id"),
++        round_record.get("taskpack_id"),
++    )
++    summary = report.get("completion_summary")
++    summary = summary if isinstance(summary, dict) else {}
++    run_status = report.get("run_status") or round_record.get("run_status")
++    round_record.update(
++        {
++            "status": _pursue_status_from_run_status(run_status),
++            "run_status": run_status,
++            "blocked_count": int(report.get("blocked_count") or 0),
++            "report_path": report.get("report_path") or round_record.get("report_path"),
++            "follow_up_recommendation": summary.get("follow_up_recommendation"),
++            "run_dir": str((Path(work_root) / "runs" / round_record["taskpack_id"]).resolve()),
++        }
++    )
++    return report
++
++
++def _pursue_status_from_run_status(run_status):
++    if run_status in {"completed", "idle"}:
++        return "completed"
++    if run_status in {"manual_gate_required", "permission_request_required", "blocked", "failed", "stopped"}:
++        return run_status
++    return "unknown"
++
++
+ def _safe_pursue_artifact_id(value):
+     safe = "".join(
+         character if character.isalnum() or character in {"-", "_", "."} else "-"
+@@ -2722,6 +3042,8 @@ def _safe_pursue_artifact_id(value):
+ def _pursue_operator_next_action(stop_reason, latest):
+     taskpack_id = latest.get("taskpack_id") if isinstance(latest, dict) else None
+     run_dir = latest.get("run_dir") if isinstance(latest, dict) else None
++    if stop_reason == "stopped" and run_dir:
++        return f"agentteam continue --run-dir {run_dir}"
+     if stop_reason == "max_rounds_reached" and taskpack_id:
+         return f"agentteam queue next --taskpack {taskpack_id}"
+     if taskpack_id:
+@@ -2731,6 +3053,18 @@ def _pursue_operator_next_action(stop_reason, latest):
+     return "agentteam status"
+ 
+ 
++def _pursue_recovery_commands(pursue_id, stop_reason, latest):
++    if stop_reason != "stopped" or not isinstance(latest, dict):
++        return None
++    run_dir = latest.get("run_dir")
++    if not run_dir:
++        return None
++    return {
++        "continue_latest_run": f"agentteam continue --run-dir {run_dir}",
++        "resume_parent_loop": f"agentteam pursue --resume --taskpack-id {pursue_id}",
++    }
++
++
+ def _pursue_taskpack_id(base_taskpack_id, round_index):
+     if not base_taskpack_id:
+         return None

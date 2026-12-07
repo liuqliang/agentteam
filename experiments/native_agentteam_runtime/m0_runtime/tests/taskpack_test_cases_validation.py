@@ -5,6 +5,117 @@ except ImportError:
 
 
 class ValidationMixin:
+    def test_phased_verification_requires_bound_semantic_authority(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            drafts = root / "drafts"
+            _init_repo(repo)
+            result = draft_taskpack_files(
+                repo,
+                "Implement the requested behavior.",
+                drafts,
+                taskpack_id="phased-verification",
+                write_scope=["src/"],
+            )
+            taskpack_dir = Path(result["taskpack_dir"])
+            taskpack = json.loads(
+                (taskpack_dir / "taskpack.yaml").read_text(encoding="utf-8")
+            )
+            backlog = json.loads(
+                (taskpack_dir / "backlog.json").read_text(encoding="utf-8")
+            )
+            taskpack["semantic_authority"] = {
+                "schema_version": "taskpack_semantic_authority.v1",
+                "requirements": [
+                    {
+                        "requirement_id": "REQ-001",
+                        "statement": "Implement the requested behavior.",
+                        "source_refs": ["taskpack.original_goal"],
+                    }
+                ],
+                "semantic_gaps": [],
+            }
+            for task in backlog["items"]:
+                task["acceptance_criteria"] = [
+                    "Focused and final checks pass."
+                ]
+                task["requirement_ids"] = ["REQ-001"]
+                task["acceptance_bindings"] = [
+                    {
+                        "criterion": "Focused and final checks pass.",
+                        "requirement_ids": ["REQ-001"],
+                    }
+                ]
+            verification = {
+                "verification_schema_version": "taskpack_verification.v2",
+                "task_delta": {
+                    "command": ["python3", "-m", "unittest", "tests.test_unit"]
+                },
+                "final_candidate": {
+                    "command": ["python3", "-m", "unittest", "discover"]
+                },
+            }
+            (taskpack_dir / "taskpack.yaml").write_text(
+                json.dumps(taskpack, sort_keys=True), encoding="utf-8"
+            )
+            (taskpack_dir / "backlog.json").write_text(
+                json.dumps(backlog, sort_keys=True), encoding="utf-8"
+            )
+            (taskpack_dir / "verification.json").write_text(
+                json.dumps(verification, sort_keys=True), encoding="utf-8"
+            )
+
+            accepted = validate_taskpack(taskpack_dir)
+
+            self.assertEqual(accepted["status"], "accepted")
+
+    def test_resolved_semantic_gap_requires_authority_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            drafts = root / "drafts"
+            _init_repo(repo)
+            result = draft_taskpack_files(
+                repo,
+                "Implement the requested behavior.",
+                drafts,
+                taskpack_id="semantic-gap",
+                write_scope=["src/"],
+            )
+            taskpack_dir = Path(result["taskpack_dir"])
+            taskpack = json.loads(
+                (taskpack_dir / "taskpack.yaml").read_text(encoding="utf-8")
+            )
+            taskpack["semantic_authority"] = {
+                "schema_version": "taskpack_semantic_authority.v1",
+                "requirements": [
+                    {
+                        "requirement_id": "REQ-001",
+                        "statement": "Implement the requested behavior.",
+                        "source_refs": ["taskpack.original_goal"],
+                    }
+                ],
+                "semantic_gaps": [
+                    {
+                        "gap_id": "GAP-001",
+                        "statement": "The exact dependency set is unresolved.",
+                        "status": "resolved",
+                        "resolved_by_role": "semantic_architecture_agent",
+                        "resolution_evidence": [],
+                    }
+                ],
+            }
+            (taskpack_dir / "taskpack.yaml").write_text(
+                json.dumps(taskpack, sort_keys=True), encoding="utf-8"
+            )
+
+            with self.assertRaisesRegex(
+                TaskpackValidationError,
+                "resolved semantic gap requires resolution_evidence",
+            ):
+                validate_taskpack(taskpack_dir)
+
     def test_taskpack_materialize_cli_blueprint_freezes_with_structured_paths(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

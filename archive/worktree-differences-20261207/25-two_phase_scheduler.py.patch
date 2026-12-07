@@ -1,0 +1,402 @@
+diff --git a/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/two_phase_scheduler.py b/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/two_phase_scheduler.py
+index 4a142bef9f371c1a180552bfbb4bdbfcb7670d31..1334ee2bc5c7d777c4cf03aaef30da8d88cfb400 100644
+--- a/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/two_phase_scheduler.py
++++ b/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/two_phase_scheduler.py
+@@ -1,4 +1,5 @@
+ import json
++import subprocess
+ import time
+ from copy import deepcopy
+ from datetime import UTC, datetime, timedelta
+@@ -656,6 +657,25 @@ class TwoPhaseFileScheduler:
+             result,
+             outcome,
+         )
++        dependency_transition = self._dependency_transition(
++            inflight,
++            result,
++            patch_path,
++            outcome,
++            worker_retry_allowed=retry_allowed,
++        )
++        final_retry_allowed = dependency_transition["retry_allowed"]
++        final_failure_category = dependency_transition["failure_category"]
++        result.update(
++            {
++                "worker_retryable": outcome["retryable"],
++                "retryable": dependency_transition["retryable"],
++                "dependency_completion_status": dependency_transition[
++                    "completion_status"
++                ],
++                "dependency_completion_reason": dependency_transition["reason"],
++            }
++        )
+         runtime_events = [
+                 self._event(
+                     "runtime_session_observed",
+@@ -771,7 +791,37 @@ class TwoPhaseFileScheduler:
+                             },
+                         )
+                     ]
++                    if dependency_transition["task_status"] == "done"
++                    else []
++                ),
++                *(
++                    [
++                        self._event(
++                            "backlog_updated",
++                            "agent-scheduler",
++                            None,
++                            (
++                                f"backlog-{dependency_transition['task_status']}:"
++                                f"{inflight['task_id']}:{inflight['attempt_id']}"
++                            ),
++                            inflight["correlation_id"],
++                            {
++                                "task_id": inflight["task_id"],
++                                "attempt_id": inflight["attempt_id"],
++                                "task_status": dependency_transition["task_status"],
++                                "lease_id": inflight["lease_id"],
++                                "update_type": "integration_outcome",
++                                "failure_category": final_failure_category,
++                                "blockers": (
++                                    [final_failure_category]
++                                    if dependency_transition["task_status"] == "blocked"
++                                    else []
++                                ),
++                            },
++                        )
++                    ]
+                     if outcome["validation_status"] == "accepted"
++                    and dependency_transition["task_status"] in {"ready", "blocked"}
+                     else []
+                 ),
+                 *(
+@@ -830,13 +880,13 @@ class TwoPhaseFileScheduler:
+                                 "task_id": inflight["task_id"],
+                                 "attempt_id": inflight["attempt_id"],
+                                 "lease_id": inflight["lease_id"],
+-                                "failure_category": outcome["failure_category"],
++                                "failure_category": final_failure_category,
+                                 "next_attempt_id": next_attempt_id,
+                                 "recovery_action": "retry",
+                             },
+                         )
+                     ]
+-                    if retry_allowed
++                    if final_retry_allowed
+                     else []
+                 ),
+             ]
+@@ -845,27 +895,101 @@ class TwoPhaseFileScheduler:
+         self._update_task_from_outcome(
+             inflight["task_id"],
+             outcome["validation_status"],
+-            outcome["failure_category"],
+-            retry_allowed,
++            final_failure_category,
++            final_retry_allowed,
+             manual_gate_question_id=manual_gate["question_id"] if manual_gate else None,
+             permission_request_id=permission_request["request_id"]
+             if permission_request
+             else None,
++            task_status=dependency_transition["task_status"],
+         )
+         self.state["steps"].append(
+             {
+                 "step_id": inflight["step_id"],
+-                "step_status": "retry_routed" if retry_allowed else "processed",
++                "step_status": "retry_routed" if final_retry_allowed else "processed",
+                 "task_id": inflight["task_id"],
+                 "attempt_number": inflight["attempt_number"],
+                 "validation_status": outcome["validation_status"],
+-                "failure_category": outcome["failure_category"],
+-                "retryable": outcome["retryable"],
++                "failure_category": final_failure_category,
++                "retryable": dependency_transition["retryable"],
+                 "result": result,
+             }
+         )
+         return result
+ 
++    def _dependency_transition(
++        self,
++        inflight,
++        result,
++        patch_path,
++        outcome,
++        *,
++        worker_retry_allowed,
++    ):
++        if outcome["validation_status"] != "accepted":
++            return {
++                "task_status": "ready" if worker_retry_allowed else "blocked",
++                "completion_status": "worker_validation_rejected",
++                "reason": outcome["failure_category"],
++                "failure_category": outcome["failure_category"],
++                "retryable": outcome["retryable"],
++                "retry_allowed": worker_retry_allowed,
++            }
++
++        verified_dispatch_required = bool(
++            self.integrate_accepted_patch and self.project_root
++        )
++        if not verified_dispatch_required:
++            return {
++                "task_status": "done",
++                "completion_status": "worker_accepted",
++                "reason": "integration_not_required",
++                "failure_category": outcome["failure_category"],
++                "retryable": outcome["retryable"],
++                "retry_allowed": False,
++            }
++
++        if not patch_path:
++            return {
++                "task_status": "done",
++                "completion_status": "verified_noop",
++                "reason": "accepted_result_has_no_patch",
++                "failure_category": outcome["failure_category"],
++                "retryable": False,
++                "retry_allowed": False,
++            }
++
++        verified_head = result.get("integration_baseline_commit_sha")
++        recorded_head = self.state.get("integration_baseline", {}).get(
++            "integration_baseline_head_sha"
++        )
++        if (
++            result.get("integration_status") == "applied"
++            and result.get("integration_verification_status") == "passed"
++            and result.get("integration_baseline_commit_status") == "committed"
++            and verified_head
++            and verified_head == recorded_head
++        ):
++            return {
++                "task_status": "done",
++                "completion_status": "verified_integration_commit",
++                "reason": "accepted_patch_present_in_verified_baseline",
++                "failure_category": outcome["failure_category"],
++                "retryable": False,
++                "retry_allowed": False,
++            }
++
++        failure_category, retryable = _integration_completion_failure(result)
++        retry_allowed = retryable and inflight["attempt_number"] < self.state["max_attempts"]
++        return {
++            "task_status": "ready" if retry_allowed else "blocked",
++            "completion_status": "integration_incomplete",
++            "reason": failure_category,
++            "failure_category": failure_category,
++            "retryable": retryable,
++            "retry_allowed": retry_allowed,
++        }
++
+     def _apply_decomposition_result(self, inflight, runtime_result, result, outcome):
+         task = self._task_by_id(inflight["task_id"])
+         if task.get("task_kind") != "decompose_backlog":
+@@ -1074,29 +1198,123 @@ class TwoPhaseFileScheduler:
+                 )
+             )
+         if self.integrate_accepted_patch and self.project_root and patch_path:
+-            integration = apply_patch_to_integration_baseline_worktree(
+-                self.project_root,
+-                self.output_dir,
+-                patch_path,
++            baseline_head_before_apply = self.state.get(
++                "integration_baseline",
++                {},
++            ).get("integration_baseline_head_sha") or inflight.get(
++                "integration_base_sha"
+             )
+-            result.update(integration)
+-            events.append(
+-                self._event(
+-                    "patch_integrated",
+-                    "agent-scheduler",
+-                    inflight["agent_id"],
+-                    f"patch-integrated:{inflight['attempt_id']}",
+-                    inflight["correlation_id"],
++            try:
++                integration = apply_patch_to_integration_baseline_worktree(
++                    self.project_root,
++                    self.output_dir,
++                    patch_path,
++                )
++            except subprocess.CalledProcessError as exc:
++                integration = None
++                baseline_commit = skip_integration_baseline_commit(
++                    "patch_apply_failed"
++                )
++                rollback = reset_integration_baseline_worktree(
++                    inflight["integration_baseline_worktree_path"]
++                )
++                result.update(
+                     {
+-                        "task_id": inflight["task_id"],
+-                        "attempt_id": inflight["attempt_id"],
+-                        "lease_id": inflight["lease_id"],
+-                        "patch_path": str(patch_path),
+-                        **integration,
++                        "integration_status": "failed",
++                        "integration_failure_reason": "patch_apply_failed",
++                        "integration_apply_exit_code": exc.returncode,
++                        "integration_apply_stdout": _subprocess_error_text(
++                            exc.stdout
++                        ),
++                        "integration_apply_stderr": _subprocess_error_text(
++                            exc.stderr
++                        ),
++                        "integration_branch": inflight.get(
++                            "integration_baseline_branch"
++                        ),
++                        "integration_worktree_path": inflight.get(
++                            "integration_baseline_worktree_path"
++                        ),
++                        "integration_base_sha": baseline_head_before_apply,
++                    }
++                )
++                result.update(baseline_commit)
++                result.update(rollback)
++                self._record_integration_baseline_result(
++                    {
++                        "integration_baseline_branch": inflight.get(
++                            "integration_baseline_branch"
++                        ),
++                        "integration_baseline_worktree_path": inflight.get(
++                            "integration_baseline_worktree_path"
++                        ),
+                     },
++                    baseline_head_before_apply,
+                 )
+-            )
+-            if self.integration_verification_command:
++                events.append(
++                    self._event(
++                        "integration_blocked",
++                        "agent-scheduler",
++                        inflight["agent_id"],
++                        f"integration-blocked:{inflight['attempt_id']}",
++                        inflight["correlation_id"],
++                        {
++                            "task_id": inflight["task_id"],
++                            "attempt_id": inflight["attempt_id"],
++                            "lease_id": inflight["lease_id"],
++                            "block_reason": "patch_apply_failed",
++                            "patch_path": str(patch_path),
++                            "integration_status": "failed",
++                            "integration_base_sha": baseline_head_before_apply,
++                            "integration_apply_exit_code": exc.returncode,
++                            "integration_apply_stdout": _subprocess_error_text(
++                                exc.stdout
++                            ),
++                            "integration_apply_stderr": _subprocess_error_text(
++                                exc.stderr
++                            ),
++                            **baseline_commit,
++                            **rollback,
++                        },
++                    )
++                )
++                events.append(
++                    self._event(
++                        "integration_baseline_commit_evaluated",
++                        "agent-scheduler",
++                        inflight["agent_id"],
++                        f"integration-baseline-commit:{inflight['attempt_id']}",
++                        inflight["correlation_id"],
++                        {
++                            "task_id": inflight["task_id"],
++                            "attempt_id": inflight["attempt_id"],
++                            "lease_id": inflight["lease_id"],
++                            **baseline_commit,
++                            **rollback,
++                        },
++                    )
++                )
++            if integration is None:
++                pass
++            else:
++                result.update(integration)
++                events.append(
++                    self._event(
++                        "patch_integrated",
++                        "agent-scheduler",
++                        inflight["agent_id"],
++                        f"patch-integrated:{inflight['attempt_id']}",
++                        inflight["correlation_id"],
++                        {
++                            "task_id": inflight["task_id"],
++                            "attempt_id": inflight["attempt_id"],
++                            "lease_id": inflight["lease_id"],
++                            "patch_path": str(patch_path),
++                            **integration,
++                        },
++                    )
++                )
++            if integration is not None and self.integration_verification_command:
+                 verification = run_integration_verification(
+                     self.integration_verification_command,
+                     integration["integration_worktree_path"],
+@@ -1219,7 +1437,7 @@ class TwoPhaseFileScheduler:
+                             },
+                         )
+                     )
+-            else:
++            elif integration is not None:
+                 baseline_commit = skip_integration_baseline_commit(
+                     "verification_not_requested"
+                 )
+@@ -1477,9 +1695,22 @@ class TwoPhaseFileScheduler:
+         retry_allowed,
+         manual_gate_question_id=None,
+         permission_request_id=None,
++        task_status=None,
+     ):
+         task = self._task_by_id(task_id)
+-        if validation_status == "accepted":
++        if task_status is not None:
++            task["backlog_status"] = task_status
++            task["blockers"] = (
++                []
++                if task_status != "blocked"
++                else [
++                    manual_gate_question_id
++                    or permission_request_id
++                    or failure_category
++                    or "validation_rejected"
++                ]
++            )
++        elif validation_status == "accepted":
+             task["backlog_status"] = "done"
+             task["blockers"] = []
+         elif retry_allowed:
+@@ -1898,6 +2129,28 @@ def _integration_commit_from_baseline_result(result):
+     }
+ 
+ 
++def _integration_completion_failure(result):
++    if result.get("integration_status") == "failed":
++        return "integration_apply_failed", True
++    if result.get("integration_block_reason") == "evidence_incomplete":
++        return "integration_evidence_incomplete", False
++    if result.get("integration_verification_status") == "failed":
++        return "integration_verification_failed", True
++    if result.get("integration_verification_status") != "passed":
++        return "integration_verification_not_passed", True
++    if result.get("integration_baseline_commit_status") != "committed":
++        return "integration_baseline_commit_failed", True
++    return "integration_verified_head_mismatch", True
++
++
++def _subprocess_error_text(value):
++    if value is None:
++        return ""
++    if isinstance(value, bytes):
++        return value.decode("utf-8", errors="replace")
++    return str(value)
++
++
+ def _operator_task_report(step, result):
+     output = result.get("runtime_output") if isinstance(result.get("runtime_output"), dict) else {}
+     operator_summary = (

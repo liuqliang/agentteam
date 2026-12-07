@@ -726,6 +726,84 @@ class CoreMixin:
         )
 
 
+    def test_attempt_outcome_accepts_literal_metrics_in_chinese_operator_summary(self):
+        task = {
+            "task_id": "TASK-001",
+            "write_scope": ["generated/"],
+            "required_deliverables": ["evidence_paths"],
+        }
+        result = {
+            "result_status": "completed",
+            "changed_files": ["generated/result.json"],
+            "output": {
+                "operator_summary": {
+                    "what_changed": ["新增仓库映射文件。"],
+                    "measured_result": [
+                        "repo_commit=95161ed313db11296c3bd473336340dbb19bb347",
+                        "映射需求数量=4",
+                    ],
+                    "verification_summary": ["已验证 JSON 文件。"],
+                    "merge_recommendation": "可以集成该映射文件。",
+                    "next_steps": ["继续执行实现任务。"],
+                    "deliverables": [
+                        {
+                            "deliverable": "evidence_paths",
+                            "summary": "列出源文件和测试入口。",
+                            "evidence": ["tests/test_pipeline.py"],
+                        }
+                    ],
+                }
+            },
+        }
+
+        outcome = classify_attempt_outcome(result, task)
+
+        self.assertEqual(outcome["validation_status"], "accepted")
+        self.assertEqual(
+            outcome["semantic_validation"]["operator_summary_language_issues"],
+            [],
+        )
+
+
+    def test_attempt_outcome_accepts_literal_command_result_in_chinese_summary(self):
+        task = {
+            "task_id": "TASK-001",
+            "write_scope": ["generated/"],
+            "required_deliverables": ["evidence_paths"],
+        }
+        result = {
+            "result_status": "completed",
+            "changed_files": ["generated/result.json"],
+            "output": {
+                "operator_summary": {
+                    "what_changed": ["新增仓库映射文件。"],
+                    "measured_result": ["映射需求数量=4"],
+                    "verification_summary": [
+                        "已运行聚焦测试。",
+                        "git diff --check exit 0.",
+                    ],
+                    "merge_recommendation": "可以集成该映射文件。",
+                    "next_steps": ["继续执行实现任务。"],
+                    "deliverables": [
+                        {
+                            "deliverable": "evidence_paths",
+                            "summary": "列出源文件和测试入口。",
+                            "evidence": ["tests/test_pipeline.py"],
+                        }
+                    ],
+                }
+            },
+        }
+
+        outcome = classify_attempt_outcome(result, task)
+
+        self.assertEqual(outcome["validation_status"], "accepted")
+        self.assertEqual(
+            outcome["semantic_validation"]["operator_summary_language_issues"],
+            [],
+        )
+
+
     def test_operator_answer_resumes_manual_gate_task(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

@@ -11,6 +11,8 @@ from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 
+from .work_units import WORK_UNIT_PROMPT
+
 from .independent_review import (
     IndependentReviewError,
     build_independent_review_output_schema,
@@ -25,6 +27,10 @@ from .model_invocation import (
 )
 from .model_routing import select_model_route
 from .retry_decision import decide_retry
+from .worker_output import (
+    WorkerOutputContractError,
+    build_worker_output_schema,
+)
 from .planner_context import build_artifact_context
 from .repo_map import (
     build_deterministic_repo_map_handoff,
@@ -62,16 +68,17 @@ class FakeRuntimeAdapter:
                 message["payload"].get("default_worker_role", "repo_map_agent"),
             )
             allowed_write_scopes = context.get("allowed_write_scopes") or ["generated/"]
-            return {
+            result = {
                 "result_status": "completed",
                 "changed_files": [],
                 "output": {
                     "adapter": "fake",
                     "task_proposal": {
                         "milestone_id": milestone_id,
+                        "rationale": "Exercise one bounded next step with deterministic fixture output.",
                         "tasks": [
                             {
-                                "task_id": f"TASK-{milestone_id}-GENERATED-001",
+                                "task_id": f"TASK-{milestone_id}-GENERATED-{message['payload'].get('decomposition_wave', 1):03d}",
                                 "objective": f"Run generated worker task for {milestone_id}.",
                                 "goal_alignment": f"Advance milestone {milestone_id} with a bounded generated task.",
                                 "required_deliverables": [
@@ -91,6 +98,31 @@ class FakeRuntimeAdapter:
                     },
                 },
             }
+            proposal = result["output"]["task_proposal"]
+            base = context.get("proposal_contract", {}).get("base_plan_sha256")
+            if base:
+                proposal["base_plan_sha256"] = base
+            requirements = context.get("task_graph", {}).get("requirements", [])
+            if requirements:
+                requirement = next(
+                    (item for item in requirements if item["work_status"] == "unassigned"),
+                    requirements[0],
+                )
+                refs = [requirement["requirement_id"]]
+                criterion = "Verify deterministic fixture output."
+                proposal["tasks"][0].update({
+                    "requirement_ids": refs,
+                    "acceptance_criteria": [criterion],
+                    "acceptance_bindings": [{"criterion": criterion, "requirement_ids": refs}],
+                })
+            if context.get("proposal_contract", {}).get("requirement_delivery_required"):
+                proposal["task_graph_schema_version"] = "task_graph.v2"
+                proposal["requirement_delivery"] = [{
+                    "requirement_id": requirement["requirement_id"],
+                    "task_ids": [*requirement.get("delivery_task_ids", []), proposal["tasks"][0]["task_id"]],
+                    "rationale": "Synthetic fixture delivery, not semantic planning evidence.",
+                }] if requirements else []
+            return result
         expected_output_artifacts = list(
             message["payload"].get("expected_output_artifacts") or []
         )
@@ -386,17 +418,21 @@ class CodexRuntimeAdapter:
 
             prompt = self._build_prompt(message)
             try:
-                output_schema_path = self._review_output_schema_path(
+                output_schema_path = self._output_schema_path(
                     message,
                     result_path.parent,
                 )
-            except (IndependentReviewError, OSError) as exc:
+            except (
+                IndependentReviewError,
+                WorkerOutputContractError,
+                OSError,
+            ) as exc:
                 return {
                     "result_status": "failed",
                     "changed_files": [],
                     "output": {
                         "adapter": "codex",
-                        "error": "review_output_schema_unavailable",
+                        "error": "output_schema_unavailable",
                         "reason": _bounded_runtime_text(str(exc), 500),
                     },
                 }
@@ -490,7 +526,16 @@ class CodexRuntimeAdapter:
                     "terminal_status": terminal["terminal_status"],
                     "usage_status": terminal["usage_status"],
                 }
-                return _attach_codex_token_usage(runtime_result, execution.stdout)
+                if terminal["usage_status"] in {"reported", "partial"}:
+                    runtime_result["token_usage"] = {
+                        **{field: terminal.get(field) for field in (
+                            "input_tokens", "cached_input_tokens", "output_tokens", "total_tokens", "reasoning_tokens",
+                        )},
+                        "usage_source": terminal.get("usage_source"),
+                    }
+                elif not supported:
+                    return _attach_codex_token_usage(runtime_result, execution.stdout)
+                return runtime_result
 
             try:
                 execution = invocation.execute(
@@ -747,15 +792,18 @@ class CodexRuntimeAdapter:
             },
         }
 
-    def _review_output_schema_path(self, message, fallback_root):
+    def _output_schema_path(self, message, fallback_root):
         contract = message["payload"].get("independent_review_contract")
-        if not isinstance(contract, dict):
+        if isinstance(contract, dict):
+            schema = build_independent_review_output_schema(
+                contract,
+                reviewer_agent_id=message["payload"].get("agent_id"),
+                reviewer_role=message["payload"].get("agent_role"),
+            )
+        else:
+            schema = build_worker_output_schema(message)
+        if schema is None:
             return None
-        schema = build_independent_review_output_schema(
-            contract,
-            reviewer_agent_id=message["payload"].get("agent_id"),
-            reviewer_role=message["payload"].get("agent_role"),
-        )
         return _publish_codex_output_schema(
             self.output_dir or fallback_root,
             schema,
@@ -769,7 +817,7 @@ class CodexRuntimeAdapter:
         output_schema_path=None,
     ):
         if self.resume_session_id or self.resume_last:
-            command = [*self.command, "resume"]
+            command = [*self.command, "-C", str(worktree_path), "-s", self.sandbox, "resume"]
             if self.resume_last:
                 command.append("--last")
             else:
@@ -812,6 +860,8 @@ class CodexRuntimeAdapter:
             [
                 "You are an AgentTeam runtime worker.",
                 "Execute only the bounded task described by this mailbox message.",
+                "Complete reading, implementation and focused tests together within this task. Read additional files only when needed, not every selected file by default.",
+                "If this is a resumed session, previous findings are context only: the current mailbox goal, scopes and worktree supersede old paths and instructions. Recheck changed assumptions; do not repeat the full repository survey.",
                 *self._role_prompt_contract_lines(message),
                 *self._role_context_package_lines(message),
                 *self._repo_context_package_lines(message),
@@ -820,10 +870,11 @@ class CodexRuntimeAdapter:
                 *self._evidence_policy_lines(message),
                 *self._independent_review_contract_lines(message),
                 "Return exactly one JSON object as the final response.",
-                "The JSON object must have this shape:",
-                '{"result_status":"completed|blocked|failed|cancelled","changed_files":["path"],"output":{}}',
+                "For implementation_worker, repair_worker, repo_map_agent, and semantic_architecture_agent, the controller also supplies a strict JSON Schema; every listed field is required and extra fields are rejected.",
+                "Set output.schema_version to agentteam_worker_output.v1.",
+                "Set output.verification_deferred=false and set verification_deferred_reason, manual_gate, and permission_request to null when they do not apply.",
                 "For completed or failed work, output must include operator_summary for the human operator.",
-                "operator_summary must be natural language, not a patch dump: include what_changed, measured_result, verification_summary, merge_recommendation, and next_steps.",
+                "operator_summary must be natural language, not a patch dump: use string arrays for what_changed, measured_result, verification_summary, and next_steps; use a string for merge_recommendation; include deliverables as structured objects.",
                 "operator_summary natural-language fields must be written in Chinese (zh-CN); keep code symbols, file paths, commands, and metric names literal.",
                 "If you add or modify tests, include output.verification_additions as a list of objects with label, command, and reason.",
                 "If implementation is complete but the frozen tool budget prevents worker-side verification, keep result_status failed, set output.verification_deferred=true and output.verification_deferred_reason=tool_budget_exhausted, and provide valid non-empty output.verification_additions for controller-owned verification.",
@@ -921,9 +972,12 @@ class CodexRuntimeAdapter:
             "output": {
                 "task_proposal": {
                     "milestone_id": payload.get("milestone_id"),
+                    "base_plan_sha256": "<copy proposal_contract.base_plan_sha256 from planner context>",
+                    "rationale": "Why these tasks are the next bounded step toward the authorized goal.",
                     "tasks": [
                         {
                             "task_id": "TASK-<MILESTONE>-001",
+                            "work_unit_id": "UNIT-<MILESTONE>-FEATURE",
                             "objective": "One bounded executable task.",
                             "goal_alignment": "How this task advances the current milestone and original goal.",
                             "required_deliverables": [
@@ -945,11 +999,39 @@ class CodexRuntimeAdapter:
                 }
             },
         }
+        if payload.get("task_graph_schema_version") == "task_graph.v2":
+            proposal = result_schema["output"]["task_proposal"]
+            proposal["task_graph_schema_version"] = "task_graph.v2"
+            proposal["requirement_delivery"] = [{
+                "requirement_id": "<actual requirement ID>",
+                "task_ids": ["TASK-<MILESTONE>-001"],
+                "rationale": "Why this work delivers the complete requirement, not only exploration.",
+            }]
+            criterion = "<observable result for the actual requirement>"
+            proposal["tasks"][0].update({
+                "requirement_ids": ["<actual requirement ID>"],
+                "acceptance_criteria": [criterion],
+                "acceptance_bindings": [{"criterion": criterion, "requirement_ids": ["<actual requirement ID>"]}],
+            })
         return "\n".join(
             [
                 "You are an AgentTeam planner.",
+                *WORK_UNIT_PROMPT,
                 "Generate bounded executable backlog tasks for the requested milestone.",
                 "Read the planner context from planner_context_path before proposing tasks.",
+                "Use task_graph to identify unmet requirements and blocked dependencies; reuse completed results instead of repeating them.",
+                "When task_graph reports omitted entries, inspect task_graph.full_state_path as needed: backlog contains the adopted tasks; task_graph_contract contains the complete authorized goal and requirements. Do not treat omitted entries as nonexistent.",
+                "Copy proposal_contract.base_plan_sha256 into task_proposal.base_plan_sha256 and provide a concise rationale (at most 2000 characters).",
+                "Add tasks only within the authorized goal. Do not remove or rewrite existing tasks or acceptance criteria.",
+                "When requirement_bindings_required is true, each new task must declare requirement_ids, acceptance_criteria, and acceptance_bindings linking every criterion to those declared requirements.",
+                'Binding shape: {"criterion": "<exact acceptance criterion>", "requirement_ids": ["<declared requirement ID>"]}. Use actual IDs from the task graph, not placeholders.',
+                "Graph contributions do not prove goal completion; final verification and milestone gates remain authoritative.",
+                "For task_graph.v2, copy proposal_contract.task_graph_schema_version into the proposal and include requirement_delivery (an empty list is allowed for support-only work).",
+                "Each delivery entry has requirement_id, task_ids, rationale. All listed tasks jointly own the full result; mere exploration/review relevance does not close a delivery gap. Existing behavior may be delivered by sufficient no-change verification.",
+                "Delivery updates name complete member sets for the affected requirements; preserve all previous members and add only necessary follow-up work. Missing entries remain unchanged. Do not copy truncated member lists: inspect full_state_path before expanding an existing delivery group.",
+                "A v2 proposal may have tasks=[] only when it adds delivery responsibility to existing tasks. Never manufacture tasks or requirement IDs to satisfy format checks.",
+                "Semantic gaps remain open until an authorized resolution; completing a clarification task or setting continuation_of cannot grant authority. Read the full gap contract when excerpts are insufficient.",
+                "Follow proposal_contract.risk_policy rather than copying the example's L0 label; L2 requires existing review authorization. Artifact lists contain actual file paths, while natural-language outcomes belong in required_deliverables/acceptance_criteria. Omit unused continuation_of, do not use null.",
                 *self._role_prompt_contract_lines(message),
                 *self._role_context_package_lines(message),
                 *self._repo_context_package_lines(message),
@@ -1177,6 +1259,7 @@ def run_simulation(
     cleanup_accepted_worktrees=False,
     integrate_accepted_patch=False,
     integration_verification_command=None,
+    final_candidate_verification_command=None,
     commit_verified_integration=False,
     attempt_id_prefix=None,
     runtime_artifact_store_dir=None,
@@ -1887,6 +1970,7 @@ class FileScheduler:
         cleanup_accepted_worktrees=False,
         integrate_accepted_patch=False,
         integration_verification_command=None,
+        final_candidate_verification_command=None,
         commit_verified_integration=False,
         state_path=None,
         runtime_adapter_factory=None,
@@ -1905,6 +1989,9 @@ class FileScheduler:
         self.cleanup_accepted_worktrees = cleanup_accepted_worktrees
         self.integrate_accepted_patch = integrate_accepted_patch
         self.integration_verification_command = integration_verification_command
+        self.final_candidate_verification_command = (
+            final_candidate_verification_command
+        )
         self.commit_verified_integration = commit_verified_integration
         self.state_path = Path(state_path or self.output_dir / "state" / "scheduler_state.json")
         self.state_db_path = self.output_dir / "state" / "scheduler_state.sqlite"
@@ -1960,6 +2047,9 @@ class FileScheduler:
             cleanup_accepted_worktrees=self.cleanup_accepted_worktrees,
             integrate_accepted_patch=self.integrate_accepted_patch,
             integration_verification_command=self.integration_verification_command,
+            final_candidate_verification_command=(
+                self.final_candidate_verification_command
+            ),
             commit_verified_integration=self.commit_verified_integration,
             attempt_id_prefix=task["task_id"],
             runtime_artifact_store_dir=self.output_dir,
@@ -2094,6 +2184,7 @@ def run_scheduler_loop(
     cleanup_accepted_worktrees=False,
     integrate_accepted_patch=False,
     integration_verification_command=None,
+    final_candidate_verification_command=None,
     commit_verified_integration=False,
     max_steps=100,
 ):
@@ -2110,6 +2201,9 @@ def run_scheduler_loop(
         cleanup_accepted_worktrees=cleanup_accepted_worktrees,
         integrate_accepted_patch=integrate_accepted_patch,
         integration_verification_command=integration_verification_command,
+        final_candidate_verification_command=(
+            final_candidate_verification_command
+        ),
         commit_verified_integration=commit_verified_integration,
     )
     return scheduler.run_until_idle(max_steps=max_steps)
@@ -3828,7 +3922,18 @@ def _operator_summary_language_issues(runtime_result):
         issues.extend(
             f"operator_summary.{field} must include zh-CN text"
             for value in values
-            if _looks_like_human_text(value) and not _contains_cjk(value)
+            if (
+                _looks_like_human_text(value)
+                and not _contains_cjk(value)
+                and not (
+                    field == "measured_result"
+                    and _looks_like_structured_metric(value)
+                )
+                and not (
+                    field == "verification_summary"
+                    and _looks_like_literal_command_result(value)
+                )
+            )
         )
     merge_recommendation = operator_summary.get("merge_recommendation")
     if (
@@ -3863,6 +3968,29 @@ def _looks_like_human_text(value):
     if not text:
         return False
     return any(char.isalpha() for char in text)
+
+
+def _looks_like_structured_metric(value):
+    text = str(value).strip()
+    if "=" not in text or any(char.isspace() for char in text):
+        return False
+    key, metric_value = text.split("=", 1)
+    return (
+        bool(key)
+        and bool(metric_value)
+        and (key[0].isalpha() or key[0] == "_")
+        and all(char.isalnum() or char in "_.-" for char in key)
+    )
+
+
+def _looks_like_literal_command_result(value):
+    text = str(value).strip().rstrip(".")
+    command, separator, exit_code = text.rpartition(" exit ")
+    if not separator or not command or not exit_code:
+        return False
+    return exit_code.lstrip("-").isdigit() and not any(
+        char in command for char in "。！？"
+    )
 
 
 def _delivered_deliverable_names(runtime_result):

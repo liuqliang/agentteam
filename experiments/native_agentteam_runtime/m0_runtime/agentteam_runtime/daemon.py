@@ -19,6 +19,7 @@ class FileSchedulerDaemon:
         cleanup_accepted_worktrees=False,
         integrate_accepted_patch=False,
         integration_verification_command=None,
+        final_candidate_verification_command=None,
         commit_verified_integration=False,
     ):
         self.agent_pool_path = Path(agent_pool_path)
@@ -39,6 +40,9 @@ class FileSchedulerDaemon:
             cleanup_accepted_worktrees=cleanup_accepted_worktrees,
             integrate_accepted_patch=integrate_accepted_patch,
             integration_verification_command=integration_verification_command,
+            final_candidate_verification_command=(
+                final_candidate_verification_command
+            ),
             commit_verified_integration=commit_verified_integration,
         )
 

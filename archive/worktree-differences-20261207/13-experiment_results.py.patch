@@ -1,0 +1,278 @@
+diff --git a/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_results.py b/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_results.py
+index cf69efb10fdb7f853787306c26b3ec692988e1f8..c9b81a2a8db7a29f85b9dffd8d157feafba3cc9b 100644
+--- a/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_results.py
++++ b/experiments/native_agentteam_runtime/m0_runtime/agentteam_runtime/experiment_results.py
+@@ -40,6 +40,7 @@ from .experiment_sandbox import (
+ from .experiment_workspace import (
+     ATTESTATION_FILE_NAME,
+     ExperimentWorkspaceError,
++    cleanup_clean_snapshot,
+     load_clean_snapshot_attestation,
+ )
+ 
+@@ -49,8 +50,11 @@ RECOVERY_SCHEMA_VERSION = "experiment_recovery_snapshot.v1"
+ PROJECTION_EXPECTATION_SCHEMA_VERSION = (
+     "experiment_projection_expectation.v1"
+ )
++CLEANUP_SCHEMA_VERSION = "experiment_clean_snapshot_cleanup.v1"
+ _RESULT_FILE = "result.json"
+ _RESULT_DIGEST_FILE = "result.sha256"
++_CLEANUP_FILE = "cleanup.json"
++_CLEANUP_DIGEST_FILE = "cleanup.sha256"
+ _SNAPSHOT_FILE = "snapshot.json"
+ _SNAPSHOT_DIGEST_FILE = "snapshot.sha256"
+ _MAX_AUTHORITY_BYTES = 16 * 1024 * 1024
+@@ -642,6 +646,86 @@ def seal_experiment_result_bundle(
+     }
+ 
+ 
++def finalize_experiment_clean_snapshot_cleanup(
++    run_dir,
++    *,
++    recorded_at=None,
++):
++    """Remove the disposable snapshot and seal one immutable cleanup receipt.
++
++    Terminal result authority is loaded and validated before cleanup starts.
++    The receipt is published beside, never inside, that sealed result and
++    replay returns the already-published receipt without touching the
++    filesystem again.
++    """
++
++    run_dir = _existing_directory(run_dir, "experiment run directory")
++    with _publication_lock(_run_publication_lock_path(run_dir)):
++        sealed = load_experiment_result_bundle(run_dir)
++        if sealed["cleanup_receipt"] is not None:
++            return _cleanup_result_from_sealed(sealed)
++
++        attestation_path = _existing_file(
++            run_dir / ATTESTATION_FILE_NAME,
++            "clean snapshot attestation",
++        )
++        attestation_sha256 = _file_sha256(attestation_path)
++        cleanup = cleanup_clean_snapshot(
++            run_dir,
++            sealed_result_path=sealed["result_dir"],
++        )
++        result_dir = Path(sealed["result_dir"]).resolve()
++        if (
++            Path(cleanup["sealed_result_path"]).resolve() != result_dir
++            or cleanup["sealed_result_sha256"]
++            != cleanup["sealed_result_sha256_after_cleanup"]
++            or not cleanup["result_preserved"]
++        ):
++            raise ExperimentResultIntegrityError(
++                "cleanup did not preserve sealed terminal result authority"
++            )
++        receipt = {
++            "schema_version": CLEANUP_SCHEMA_VERSION,
++            "experiment_run_id": sealed["bundle"]["experiment_run_id"],
++            "recorded_at": recorded_at or utc_now(),
++            "cleanup_status": cleanup["cleanup_status"],
++            "snapshot_relative_path": "repository",
++            "clean_snapshot_attestation_relative_path": (
++                ATTESTATION_FILE_NAME
++            ),
++            "clean_snapshot_attestation_sha256": attestation_sha256,
++            "sealed_result_relative_path": "results/terminal",
++            "sealed_result_bundle_sha256": sealed["bundle_sha256"],
++            "sealed_result_sha256_before_cleanup": cleanup[
++                "sealed_result_sha256"
++            ],
++            "sealed_result_sha256_after_cleanup": cleanup[
++                "sealed_result_sha256_after_cleanup"
++            ],
++            "result_preserved": True,
++        }
++        if cleanup["cleanup_status"] == "failed":
++            receipt["failure"] = {
++                "error_type": cleanup["error_type"],
++                "error_sha256": cleanup["error_sha256"],
++            }
++        validate_experiment_clean_snapshot_cleanup(receipt)
++        cleanup_dir = run_dir / "results" / "clean-snapshot-cleanup"
++        _publish_sealed_directory(
++            cleanup_dir,
++            receipt,
++            payload_name=_CLEANUP_FILE,
++            digest_name=_CLEANUP_DIGEST_FILE,
++            staging_prefix=".cleanup-staging-",
++        )
++        sealed = load_experiment_result_bundle(run_dir)
++        if sealed["cleanup_receipt"] is None:
++            raise ExperimentResultIntegrityError(
++                "cleanup receipt publication is incomplete"
++            )
++        return _cleanup_result_from_sealed(sealed)
++
++
+ def load_experiment_result_bundle(run_dir):
+     run_dir = _existing_directory(run_dir, "experiment run directory")
+     result_dir = run_dir / "results" / "terminal"
+@@ -658,13 +742,27 @@ def load_experiment_result_bundle(run_dir):
+         raise ExperimentResultIntegrityError(
+             "sealed result projection expectation is inconsistent"
+         )
++    cleanup = _load_cleanup_receipt(
++        run_dir,
++        bundle=bundle,
++        bundle_sha256=digest,
++    )
+     return {
+         "result_dir": str(result_dir),
+         "bundle_sha256": digest,
+         "bundle": bundle,
++        **cleanup,
+     }
+ 
+ 
++def load_experiment_clean_snapshot_cleanup(run_dir):
++    """Load effective cleanup state derived only from immutable receipt."""
++
++    return _cleanup_result_from_sealed(
++        load_experiment_result_bundle(run_dir)
++    )
++
++
+ def validate_experiment_result_bundle(bundle):
+     bundle = _validate_schema(
+         bundle,
+@@ -688,7 +786,25 @@ def validate_experiment_recovery_snapshot(snapshot):
+     )
+ 
+ 
+-def render_experiment_result(bundle, *, bundle_sha256=None):
++def validate_experiment_clean_snapshot_cleanup(receipt):
++    return _validate_schema(
++        receipt,
++        "experiment_clean_snapshot_cleanup.schema.json",
++        ExperimentResultIntegrityError,
++    )
++
++
++def render_experiment_result(result, *, bundle_sha256=None):
++    if isinstance(result, dict) and isinstance(
++        result.get("bundle"),
++        dict,
++    ):
++        bundle = result["bundle"]
++        bundle_sha256 = bundle_sha256 or result.get("bundle_sha256")
++        cleanup_status = result.get("cleanup_status", "incomplete")
++    else:
++        bundle = result
++        cleanup_status = "incomplete"
+     validate_experiment_result_bundle(bundle)
+     acceptance = bundle["acceptance_result"]["status"]
+     usage = bundle["usage_totals"]
+@@ -711,6 +827,7 @@ def render_experiment_result(bundle, *, bundle_sha256=None):
+             ),
+             f"interventions: {interventions}",
+             f"changed_files: {len(bundle['changed_files'])}",
++            f"cleanup: {cleanup_status}",
+             f"bundle_sha256: {bundle_sha256 or 'unsealed'}",
+         )
+     )
+@@ -725,12 +842,18 @@ def render_experiment_comparison(results):
+             if isinstance(result, dict)
+             else None
+         )
++        cleanup_status = (
++            result.get("cleanup_status", "incomplete")
++            if isinstance(result, dict)
++            else "incomplete"
++        )
+         validate_experiment_result_bundle(bundle)
+-        normalized.append((bundle, digest))
++        normalized.append((bundle, digest, cleanup_status))
+     lines = [
+-        "mode | status | acceptance | tokens | coverage | interventions | digest"
++        "mode | status | acceptance | tokens | coverage | interventions | "
++        "cleanup | digest"
+     ]
+-    for bundle, digest in sorted(
++    for bundle, digest, cleanup_status in sorted(
+         normalized,
+         key=lambda item: (
+             item[0]["mode"],
+@@ -755,6 +878,7 @@ def render_experiment_comparison(results):
+                             0,
+                         )
+                     ),
++                    cleanup_status,
+                     digest or "unsealed",
+                 )
+             )
+@@ -762,6 +886,73 @@ def render_experiment_comparison(results):
+     return "\n".join(lines)
+ 
+ 
++def _load_cleanup_receipt(run_dir, *, bundle, bundle_sha256):
++    cleanup_dir = run_dir / "results" / "clean-snapshot-cleanup"
++    if cleanup_dir.is_symlink():
++        raise ExperimentResultIntegrityError(
++            "cleanup receipt directory is unsafe"
++        )
++    if not cleanup_dir.exists():
++        return {
++            "cleanup_status": "incomplete",
++            "cleanup_receipt_dir": None,
++            "cleanup_receipt_sha256": None,
++            "cleanup_receipt": None,
++        }
++    receipt, receipt_sha256 = _load_sealed_directory(
++        cleanup_dir,
++        payload_name=_CLEANUP_FILE,
++        digest_name=_CLEANUP_DIGEST_FILE,
++    )
++    validate_experiment_clean_snapshot_cleanup(receipt)
++    attestation_path = _existing_file(
++        run_dir / ATTESTATION_FILE_NAME,
++        "clean snapshot attestation",
++    )
++    expected = {
++        "experiment_run_id": bundle["experiment_run_id"],
++        "snapshot_relative_path": "repository",
++        "clean_snapshot_attestation_relative_path": ATTESTATION_FILE_NAME,
++        "clean_snapshot_attestation_sha256": _file_sha256(
++            attestation_path
++        ),
++        "sealed_result_relative_path": "results/terminal",
++        "sealed_result_bundle_sha256": bundle_sha256,
++    }
++    if any(receipt.get(key) != value for key, value in expected.items()):
++        raise ExperimentResultIntegrityError(
++            "cleanup receipt differs from sealed result authority"
++        )
++    if (
++        receipt["sealed_result_sha256_before_cleanup"]
++        != receipt["sealed_result_sha256_after_cleanup"]
++        or not receipt["result_preserved"]
++    ):
++        raise ExperimentResultIntegrityError(
++            "cleanup receipt does not preserve sealed result authority"
++        )
++    effective_status = (
++        "failed"
++        if receipt["cleanup_status"] == "failed"
++        else "completed"
++    )
++    return {
++        "cleanup_status": effective_status,
++        "cleanup_receipt_dir": str(cleanup_dir),
++        "cleanup_receipt_sha256": receipt_sha256,
++        "cleanup_receipt": receipt,
++    }
++
++
++def _cleanup_result_from_sealed(sealed):
++    return {
++        "cleanup_status": sealed["cleanup_status"],
++        "cleanup_receipt_dir": sealed["cleanup_receipt_dir"],
++        "cleanup_receipt_sha256": sealed["cleanup_receipt_sha256"],
++        "cleanup_receipt": copy.deepcopy(sealed["cleanup_receipt"]),
++    }
++
++
+ def _projection_identity(bundle):
+     fields = {
+         key: copy.deepcopy(bundle[key])

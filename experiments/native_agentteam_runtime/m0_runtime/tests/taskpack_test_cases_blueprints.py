@@ -57,6 +57,103 @@ class BlueprintsMixin:
                 generated_taskpack["context"],
             )
 
+    def test_v2_blueprint_materializes_semantic_authority_and_verification_phases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = tmp_path / "repo"
+            output_root = tmp_path / "drafts"
+            _init_repo(repo)
+            blueprint_path, blueprint = _blueprint_fixture(repo)
+            requirements = []
+            for index, task in enumerate(blueprint["tasks"], start=1):
+                requirement_id = f"REQ-{index:03d}"
+                criterion = task["acceptance_criteria"][0]
+                requirements.append(
+                    {
+                        "requirement_id": requirement_id,
+                        "statement": f"Task {index} remains independently verifiable.",
+                        "source_refs": [blueprint["source_plan"]],
+                    }
+                )
+                task["requirement_ids"] = [requirement_id]
+                task["acceptance_bindings"] = [
+                    {
+                        "criterion": criterion,
+                        "requirement_ids": [requirement_id],
+                    }
+                ]
+                task["task_delta_verification_command"] = [
+                    "python3",
+                    "-m",
+                    "unittest",
+                    f"tests.test_task_{index}",
+                ]
+            blueprint["semantic_authority"] = {
+                "schema_version": "taskpack_semantic_authority.v1",
+                "requirements": requirements,
+                "semantic_gaps": [],
+            }
+            blueprint["verification"] = {
+                "task_delta": {
+                    "command": ["python3", "-m", "unittest", "discover", "-s", "tests"],
+                },
+                "final_candidate": {
+                    "command": ["python3", "-m", "unittest", "discover"],
+                },
+            }
+            _write_json(repo / blueprint_path, blueprint)
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(
+                ["git", "commit", "-m", "upgrade blueprint fixture to v2"],
+                cwd=repo,
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            _write_blueprint_approval(repo, blueprint)
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(
+                ["git", "commit", "-m", "approve v2 blueprint fixture"],
+                cwd=repo,
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+
+            result = taskpack_module.materialize_taskpack_blueprint(
+                repo,
+                blueprint_path,
+                output_root,
+            )
+
+            taskpack_dir = Path(result["taskpack_dir"])
+            generated_taskpack = json.loads(
+                (taskpack_dir / "taskpack.yaml").read_text(encoding="utf-8")
+            )
+            backlog = json.loads(
+                (taskpack_dir / "backlog.json").read_text(encoding="utf-8")
+            )
+            verification = json.loads(
+                (taskpack_dir / "verification.json").read_text(encoding="utf-8")
+            )
+            readme = (taskpack_dir / "README.md").read_text(encoding="utf-8")
+
+            self.assertEqual(
+                generated_taskpack["semantic_authority"],
+                blueprint["semantic_authority"],
+            )
+            self.assertEqual(
+                backlog["items"][1]["task_delta_verification_command"],
+                blueprint["tasks"][1]["task_delta_verification_command"],
+            )
+            self.assertEqual(
+                verification["verification_schema_version"],
+                "taskpack_verification.v2",
+            )
+            self.assertIn("Task-delta verification:", readme)
+            self.assertIn("Final-candidate verification:", readme)
+            self.assertEqual(validate_taskpack(taskpack_dir)["status"], "accepted")
+
 
     def test_taskpack_materialize_cli_blueprint_dry_run_defaults_project_root_to_cwd(self):
         with tempfile.TemporaryDirectory() as tmp:

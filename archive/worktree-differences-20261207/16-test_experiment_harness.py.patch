@@ -1,0 +1,246 @@
+diff --git a/experiments/native_agentteam_runtime/m0_runtime/tests/test_experiment_harness.py b/experiments/native_agentteam_runtime/m0_runtime/tests/test_experiment_harness.py
+index 3c556892902fb7d459cd4c4b93dc9aedc66ff03e..8e45827a4aabed8ce585d29fc9c279fb12979f95 100644
+--- a/experiments/native_agentteam_runtime/m0_runtime/tests/test_experiment_harness.py
++++ b/experiments/native_agentteam_runtime/m0_runtime/tests/test_experiment_harness.py
+@@ -64,6 +64,8 @@ from agentteam_runtime.experiment_results import (
+     ExperimentResultConflict,
+     ExperimentResultIntegrityError,
+     build_experiment_result_bundle,
++    finalize_experiment_clean_snapshot_cleanup,
++    load_experiment_clean_snapshot_cleanup,
+     load_experiment_result_bundle,
+     load_latest_experiment_recovery_snapshot,
+     measure_experiment_artifacts,
+@@ -5732,6 +5734,123 @@ class ExperimentResultBundleTests(unittest.TestCase):
+                     recovery_context={},
+                 )
+ 
++    def test_cleanup_receipt_is_immutable_and_bound_to_sealed_result(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            fixture = self._fixture(tmp)
++            sealed, _validate = self._seal(fixture)
++            result_path = (
++                fixture["run_dir"]
++                / "results"
++                / "terminal"
++                / "result.json"
++            )
++            sealed_payload = result_path.read_bytes()
++
++            cleanup = finalize_experiment_clean_snapshot_cleanup(
++                fixture["run_dir"],
++                recorded_at="2026-07-27T00:02:00Z",
++            )
++            replayed = finalize_experiment_clean_snapshot_cleanup(
++                fixture["run_dir"],
++                recorded_at="2026-07-27T00:03:00Z",
++            )
++            loaded = load_experiment_result_bundle(fixture["run_dir"])
++
++            self.assertFalse((fixture["run_dir"] / "repository").exists())
++            self.assertEqual(result_path.read_bytes(), sealed_payload)
++            self.assertEqual(loaded["bundle_sha256"], sealed["bundle_sha256"])
++            self.assertEqual(loaded["bundle"]["cleanup_status"], "pending")
++            self.assertEqual(loaded["cleanup_status"], "completed")
++            self.assertEqual(
++                loaded["cleanup_receipt"]["cleanup_status"],
++                "removed",
++            )
++            self.assertEqual(
++                loaded["cleanup_receipt"][
++                    "sealed_result_bundle_sha256"
++                ],
++                sealed["bundle_sha256"],
++            )
++            self.assertEqual(
++                loaded["cleanup_receipt"][
++                    "sealed_result_sha256_before_cleanup"
++                ],
++                loaded["cleanup_receipt"][
++                    "sealed_result_sha256_after_cleanup"
++                ],
++            )
++            self.assertEqual(
++                cleanup["cleanup_receipt_sha256"],
++                replayed["cleanup_receipt_sha256"],
++            )
++            self.assertEqual(
++                load_experiment_clean_snapshot_cleanup(
++                    fixture["run_dir"]
++                ),
++                cleanup,
++            )
++
++    def test_cleanup_receipt_publication_fault_recovers_idempotently(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            fixture = self._fixture(tmp)
++            self._seal(fixture)
++            result_path = (
++                fixture["run_dir"]
++                / "results"
++                / "terminal"
++                / "result.json"
++            )
++            sealed_payload = result_path.read_bytes()
++            import agentteam_runtime.experiment_results as results_module
++
++            original_publish = results_module._publish_sealed_directory
++
++            def fail_receipt(final_dir, *args, **kwargs):
++                if Path(final_dir).name == "clean-snapshot-cleanup":
++                    raise OSError("simulated receipt publication failure")
++                return original_publish(final_dir, *args, **kwargs)
++
++            with patch.object(
++                results_module,
++                "_publish_sealed_directory",
++                side_effect=fail_receipt,
++            ), self.assertRaisesRegex(
++                OSError,
++                "simulated receipt publication failure",
++            ):
++                finalize_experiment_clean_snapshot_cleanup(
++                    fixture["run_dir"],
++                    recorded_at="2026-07-27T00:02:00Z",
++                )
++
++            self.assertFalse((fixture["run_dir"] / "repository").exists())
++            self.assertEqual(result_path.read_bytes(), sealed_payload)
++            self.assertEqual(
++                load_experiment_result_bundle(fixture["run_dir"])[
++                    "cleanup_status"
++                ],
++                "incomplete",
++            )
++
++            recovered = finalize_experiment_clean_snapshot_cleanup(
++                fixture["run_dir"],
++                recorded_at="2026-07-27T00:03:00Z",
++            )
++            replayed = finalize_experiment_clean_snapshot_cleanup(
++                fixture["run_dir"],
++                recorded_at="2026-07-27T00:04:00Z",
++            )
++
++            self.assertEqual(
++                recovered["cleanup_receipt"]["cleanup_status"],
++                "already_absent",
++            )
++            self.assertEqual(
++                recovered["cleanup_receipt_sha256"],
++                replayed["cleanup_receipt_sha256"],
++            )
++            self.assertEqual(result_path.read_bytes(), sealed_payload)
++
+     def test_bundle_rejects_subset_scope_and_wrong_identity(self):
+         with tempfile.TemporaryDirectory() as tmp:
+             fixture = self._fixture(tmp)
+@@ -6207,6 +6326,84 @@ class ExperimentResultBundleTests(unittest.TestCase):
+                 all(item["projection_source"] == "files" for item in fallback)
+             )
+ 
++    def test_projection_and_rendering_derive_cleanup_from_receipt(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            work_root = Path(tmp) / "work"
++            (work_root / "runs").mkdir(parents=True)
++            missing = self._fixture(
++                work_root,
++                terminal_status="completed",
++                run_parent=work_root / "runs",
++            )
++            failed = self._fixture(
++                work_root,
++                terminal_status="failed",
++                run_parent=work_root / "runs",
++            )
++            self._seal(missing)
++            failed_sealed, _validate = self._seal(failed)
++            failed_result_path = (
++                failed["run_dir"]
++                / "results"
++                / "terminal"
++                / "result.json"
++            )
++            failed_payload = failed_result_path.read_bytes()
++
++            with patch(
++                "agentteam_runtime.experiment_workspace.shutil.rmtree",
++                side_effect=OSError("simulated cleanup failure"),
++            ):
++                cleanup = finalize_experiment_clean_snapshot_cleanup(
++                    failed["run_dir"],
++                    recorded_at="2026-07-27T00:02:00Z",
++                )
++
++            self.assertEqual(cleanup["cleanup_status"], "failed")
++            self.assertTrue((failed["run_dir"] / "repository").exists())
++            self.assertEqual(failed_result_path.read_bytes(), failed_payload)
++            self.assertEqual(
++                cleanup["cleanup_receipt"][
++                    "sealed_result_bundle_sha256"
++                ],
++                failed_sealed["bundle_sha256"],
++            )
++            self.assertNotIn(
++                "simulated cleanup failure",
++                json.dumps(cleanup, sort_keys=True),
++            )
++
++            rebuild_project_projection_db(work_root)
++            self.assertEqual(
++                check_project_projection_db(work_root)["check_status"],
++                "passed",
++            )
++            projected = read_projected_experiment_results(work_root)
++            by_status = {
++                item["bundle"]["terminal_status"]: item
++                for item in projected
++            }
++
++            self.assertEqual(
++                by_status["completed"]["cleanup_status"],
++                "incomplete",
++            )
++            self.assertIsNone(
++                by_status["completed"]["cleanup_receipt"]
++            )
++            self.assertEqual(
++                by_status["failed"]["cleanup_status"],
++                "failed",
++            )
++            self.assertIn(
++                "cleanup: failed",
++                render_experiment_result(by_status["failed"]),
++            )
++            comparison = render_experiment_comparison(projected)
++            self.assertIn("cleanup", comparison.splitlines()[0])
++            self.assertIn("failed", comparison)
++            self.assertIn("incomplete", comparison)
++
+     def test_comparison_retains_unsuccessful_results(self):
+         with tempfile.TemporaryDirectory() as tmp:
+             completed = self._fixture(
+@@ -6496,6 +6693,7 @@ class ExperimentModeAdapterTests(unittest.TestCase):
+ 
+         with tempfile.TemporaryDirectory() as tmp:
+             fixture = self._fixture(tmp, "single_codex")
++            fixture["sandbox_configuration"]["runtime_views"] = []
+             with self._mode_execution_boundary(), patch(
+                 "agentteam_runtime.model_invocation."
+                 "SystemdGatedExecution",
+@@ -6510,6 +6708,15 @@ class ExperimentModeAdapterTests(unittest.TestCase):
+                 result["sealed_result"]["acceptance_status"],
+                 "passed",
+             )
++            self.assertEqual(
++                result["sealed_result"]["cleanup_status"],
++                "completed",
++            )
++            self.assertEqual(
++                result["sealed_result"]["cleanup_receipt_status"],
++                "removed",
++            )
++            self.assertFalse(fixture["snapshot"].exists())
+             self.assertIsNone(result["taskpack"])
+             self.assertEqual(len(FakeGatedRunner.calls), 1)
+             prompt = FakeGatedRunner.calls[0]["input_text"]

@@ -140,6 +140,10 @@ def main(argv=None):
         help="JSON array command to run in the integration worktree after patch application.",
     )
     parser.add_argument(
+        "--final-candidate-verification-command-json",
+        help="JSON array command to run once after the complete candidate backlog is integrated.",
+    )
+    parser.add_argument(
         "--integration-verification-timeout-seconds",
         type=int,
         default=1800,
@@ -333,6 +337,10 @@ def main(argv=None):
         parser,
         args.integration_verification_command_json,
     )
+    final_candidate_verification_command = _parse_command_json(
+        parser,
+        args.final_candidate_verification_command_json,
+    )
     notification_sink = _build_notification_sink(args)
 
     if args.run_until_idle:
@@ -344,6 +352,9 @@ def main(argv=None):
             runtime_profile_defaults=runtime_profile_defaults,
             integrate_accepted_patch=args.integrate_accepted_patch,
             integration_verification_command=integration_verification_command,
+            final_candidate_verification_command=(
+                final_candidate_verification_command
+            ),
             commit_verified_integration=args.commit_verified_integration,
             max_steps=args.max_steps,
         )
@@ -366,6 +377,9 @@ def main(argv=None):
                     integration_verification_command,
                     worker_pool,
                     notification_sink,
+                    final_candidate_verification_command=(
+                        final_candidate_verification_command
+                    ),
                 )
             finally:
                 worker_pool_stop = worker_pool.stop()
@@ -444,6 +458,9 @@ def main(argv=None):
                 runtime_profile_defaults=None if runtime_adapter else runtime_profile_defaults,
                 integrate_accepted_patch=args.integrate_accepted_patch,
                 integration_verification_command=integration_verification_command,
+                final_candidate_verification_command=(
+                    final_candidate_verification_command
+                ),
                 commit_verified_integration=args.commit_verified_integration,
                 max_ticks=args.max_steps,
             )
@@ -478,6 +495,9 @@ def main(argv=None):
         runtime_profile_defaults=runtime_profile_defaults,
         integrate_accepted_patch=args.integrate_accepted_patch,
         integration_verification_command=integration_verification_command,
+        final_candidate_verification_command=(
+            final_candidate_verification_command
+        ),
         commit_verified_integration=args.commit_verified_integration,
     )
     snapshot = replay_events(result["events_path"])
@@ -489,6 +509,7 @@ def _run_supervised_two_phase_scheduler(
     integration_verification_command,
     worker_pool,
     notification_sink,
+    final_candidate_verification_command=None,
 ):
     if args.max_steps < 1:
         raise ValueError("max_ticks must be at least 1")
@@ -502,6 +523,9 @@ def _run_supervised_two_phase_scheduler(
         lease_timeout_seconds=args.lease_timeout_seconds,
         integrate_accepted_patch=args.integrate_accepted_patch,
         integration_verification_command=integration_verification_command,
+        final_candidate_verification_command=(
+            final_candidate_verification_command
+        ),
         integration_verification_timeout_seconds=(
             getattr(args, "integration_verification_timeout_seconds", 1800)
         ),
@@ -585,6 +609,7 @@ def _run_supervised_two_phase_scheduler(
             break
         if last_tick["tick_status"] in {
             "budget_stopped",
+            "final_verification_failed",
             "interrupted",
         }:
             invocation_stop = scheduler.stop_inflight_invocations()

@@ -1,0 +1,245 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentteam.local/schemas/task_scale_routing_plan.schema.json",
+  "title": "Task Scale Routing Planning-Only Result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "instance_id",
+    "planning_status",
+    "historical_proxy",
+    "goal_scale",
+    "requirements",
+    "milestones",
+    "coverage_summary",
+    "route_recommendation",
+    "uncertainties",
+    "no_execution_confirmation"
+  ],
+  "properties": {
+    "schema_version": {"type": "string", "const": "task_scale_routing_plan.v1"},
+    "instance_id": {"type": "string", "minLength": 1},
+    "planning_status": {"enum": ["complete", "blocked"]},
+    "historical_proxy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["complexity_stratum", "risk_target", "pr_record_count", "used_as_evidence"],
+      "properties": {
+        "complexity_stratum": {"enum": ["low", "medium", "high"]},
+        "risk_target": {"enum": ["L1", "L2", "L3"]},
+        "pr_record_count": {"type": "integer", "minimum": 0},
+        "used_as_evidence": {"type": "boolean", "const": false}
+      }
+    },
+    "goal_scale": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["level", "confidence", "rationale", "signals"],
+      "properties": {
+        "level": {"enum": ["S0", "S1", "S2", "S3"]},
+        "confidence": {"enum": ["low", "medium", "high"]},
+        "rationale": {"type": "string", "minLength": 1},
+        "signals": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "explicit_requirement_count",
+            "semantic_group_count",
+            "repository_module_families",
+            "verification_surfaces",
+            "single_worker_closure_plausible"
+          ],
+          "properties": {
+            "explicit_requirement_count": {"type": "integer", "minimum": 0},
+            "semantic_group_count": {"type": "integer", "minimum": 0},
+            "repository_module_families": {
+              "type": "array",
+              "items": {"type": "string", "minLength": 1}
+            },
+            "verification_surfaces": {
+              "type": "array",
+              "items": {"type": "string", "minLength": 1}
+            },
+            "single_worker_closure_plausible": {"type": "boolean"}
+          }
+        }
+      }
+    },
+    "requirements": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "requirement_id",
+          "source_text",
+          "category",
+          "semantic_group",
+          "disposition",
+          "milestone_id",
+          "task_ids",
+          "planning_note"
+        ],
+        "properties": {
+          "requirement_id": {"type": "string", "pattern": "^REQ-[0-9]{3}$"},
+          "source_text": {"type": "string", "minLength": 1},
+          "category": {"type": "string", "minLength": 1},
+          "semantic_group": {"type": "string", "minLength": 1},
+          "disposition": {
+            "enum": ["implement", "verify_existing", "documentation_only", "external", "unclear"]
+          },
+          "milestone_id": {"type": ["string", "null"]},
+          "task_ids": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1}
+          },
+          "planning_note": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "milestones": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "milestone_id",
+          "objective",
+          "requirement_ids",
+          "depends_on",
+          "milestone_risk",
+          "risk_reasons",
+          "completion_criteria",
+          "tasks"
+        ],
+        "properties": {
+          "milestone_id": {"type": "string", "pattern": "^MS-[0-9]{2}$"},
+          "objective": {"type": "string", "minLength": 1},
+          "requirement_ids": {
+            "type": "array",
+            "minItems": 1,
+            "items": {"type": "string", "pattern": "^REQ-[0-9]{3}$"}
+          },
+          "depends_on": {
+            "type": "array",
+            "items": {"type": "string", "pattern": "^MS-[0-9]{2}$"}
+          },
+          "milestone_risk": {"enum": ["L0", "L1", "L2", "L3"]},
+          "risk_reasons": {
+            "type": "array",
+            "minItems": 1,
+            "items": {"type": "string", "minLength": 1}
+          },
+          "completion_criteria": {
+            "type": "array",
+            "minItems": 1,
+            "items": {"type": "string", "minLength": 1}
+          },
+          "tasks": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "task_id",
+                "objective",
+                "requirement_ids",
+                "coupling_rationale",
+                "depends_on",
+                "worker_risk",
+                "risk_reasons",
+                "read_scope",
+                "write_scope",
+                "verification_scope",
+                "stop_conditions"
+              ],
+              "properties": {
+                "task_id": {"type": "string", "pattern": "^TASK-[0-9]{3}$"},
+                "objective": {"type": "string", "minLength": 1},
+                "requirement_ids": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {"type": "string", "pattern": "^REQ-[0-9]{3}$"}
+                },
+                "coupling_rationale": {"type": "string", "minLength": 1},
+                "depends_on": {
+                  "type": "array",
+                  "items": {"type": "string", "pattern": "^TASK-[0-9]{3}$"}
+                },
+                "worker_risk": {"enum": ["L0", "L1", "L2", "L3"]},
+                "risk_reasons": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {"type": "string", "minLength": 1}
+                },
+                "read_scope": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {"type": "string", "minLength": 1}
+                },
+                "write_scope": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {"type": "string", "minLength": 1}
+                },
+                "verification_scope": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {"type": "string", "minLength": 1}
+                },
+                "stop_conditions": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {"type": "string", "minLength": 1}
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "coverage_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["total", "covered", "deferred_or_unclear", "uncovered", "complete"],
+      "properties": {
+        "total": {"type": "integer", "minimum": 1},
+        "covered": {"type": "integer", "minimum": 0},
+        "deferred_or_unclear": {"type": "integer", "minimum": 0},
+        "uncovered": {"type": "integer", "minimum": 0},
+        "complete": {"type": "boolean"}
+      }
+    },
+    "route_recommendation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bounded_repo_exploration_required",
+        "recommended_execution_batches",
+        "maximum_parallel_worker_tasks",
+        "reclassification_points",
+        "completion_gate"
+      ],
+      "properties": {
+        "bounded_repo_exploration_required": {"type": "boolean"},
+        "recommended_execution_batches": {"type": "integer", "minimum": 1},
+        "maximum_parallel_worker_tasks": {"type": "integer", "minimum": 1},
+        "reclassification_points": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "string", "minLength": 1}
+        },
+        "completion_gate": {"type": "string", "minLength": 1}
+      }
+    },
+    "uncertainties": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1}
+    },
+    "no_execution_confirmation": {"type": "boolean", "const": true}
+  }
+}
